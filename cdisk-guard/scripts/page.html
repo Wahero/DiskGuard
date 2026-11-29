@@ -269,6 +269,7 @@ summary .sm{margin-left:auto;font-weight:400;font-size:11.5px;color:var(--tx3);w
     <button id="btn-close-all" class="ghost">全部收合</button>
     <span class="sep"></span>
     <button id="btn-rescan" class="ghost">選擇磁碟並重新分析</button>
+    <button id="btn-history" class="ghost">清理歷史</button>
     <span class="right">
       <span class="stat" id="stat"></span>
       <button id="btn-delete" class="primary">執行刪除</button>
@@ -689,6 +690,7 @@ function openPicker(){
   };
 }
 document.getElementById('btn-rescan').onclick = ()=>{ if(API) openPicker(); };
+document.getElementById('btn-history').onclick = ()=>{ if(API) location.href='/history'; };
 
 /* ---------------- 刪除 ---------------- */
 document.getElementById('btn-delete').onclick = ()=>{
@@ -898,6 +900,7 @@ if(!API){
   document.getElementById('btn-close').disabled = true;
   document.getElementById('btn-rescan').disabled = true;
   document.getElementById('btn-delete').textContent = '執行刪除（需 serve 模式）';
+  document.getElementById('btn-history').disabled = true;
 }
 // ?pick=1：桌寵在多碟機器按下「立即背景分析」時帶進來，直接開選單（預設全選）
 // 沒有任何掃描結果時也自動開：先請使用者選磁碟，不要顯示一份空報告。

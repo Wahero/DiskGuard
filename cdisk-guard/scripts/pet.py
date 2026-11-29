@@ -1301,7 +1301,8 @@ class PetApp:
                (1007, '音效'),
                (1006, '隱藏桌寵'),
                (1005, '暫停守護 1 小時'),
-               (1003, '查看日誌')],
+               (1011, '清理歷史'),
+                (1003, '查看日誌')],
         2001: [(3001, '標準'),
                (3002, '大'),
                (3003, '特大')],
@@ -1310,7 +1311,7 @@ class PetApp:
     # 圖示字形（Segoe UI Symbol，與參考範例的「圖示＋文字」排列一致）
     MENU_ICON = {
         1001: '◉', 1002: '⟳', 1003: '☰', 2000: '⚙', 1008: '⏻',
-        2001: 'A', 1007: '♪', 1006: '◑', 1005: '⏸',
+        2001: 'A', 1007: '♪', 1006: '◑', 1005: '⏸', 1011: '◷',
     }
     MENU_RADIUS = 10
     MENU_ICON_FONT = 'Segoe UI Symbol'
@@ -1909,6 +1910,10 @@ class PetApp:
             event(self.cfg, 'menu_font_scale', scale=self.font_scale)
         elif cid == 2001:
             pass          # 子選單父列：只負責展開，不做事
+        elif cid == 1011:
+            self.sfx('page_open')
+            self.request_page('history')
+            event(self.cfg, 'menu_history')
         elif cid == 1008:
             r = user32.MessageBoxW(self.hwnd, '確定結束 DiskGuard 桌寵？（守護亦會停止）',
                                    'DiskGuard', 0x0004 | 0x0020)  # MB_YESNO|MB_ICONQUESTION
@@ -2513,7 +2518,9 @@ class PetApp:
             setattr(rh, name, wrapped)
 
     def _page_url(self, url, reason='manual'):
-        """多碟時先開「選磁碟」清單；單碟照舊直接開報告。"""
+        """多碟時先開選碟清單；歷史原因則開歷史頁。"""
+        if reason == 'history':
+            return url + 'history'
         return url + '?pick=1' if reason == 'pick' else url
 
     def _serve_open(self, cfg, reason='manual'):
@@ -2924,6 +2931,11 @@ def cmd_selftest(cfg):
                bool(PetApp.SUBMENU.get(2000)) and PetApp.SUBMENU[2000][-1][0] == 1003
                and 1003 not in [c for c, _l in PetApp.MENU],
                'settings last = 查看日誌'))
+    ok.append(('history route',
+               PetApp._page_url(None, 'http://127.0.0.1:1/', 'history') ==
+               'http://127.0.0.1:1/history'
+               and any(c == 1011 for c, _l in PetApp.SUBMENU.get(2000, [])),
+               'menu -> /history'))
     ok.append(('B5/B6 progress API', all(hasattr(C, k) for k in
                                          ('read_progress', 'read_last_delete',
                                           'progress_running', 'progress_path',

@@ -11,7 +11,7 @@ import json
 import copy
 import time
 import math
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from collections import deque
 import heapq
 import shutil
@@ -1260,6 +1260,19 @@ def _record_last_delete(cfg, result, disk=None):
 
 # ---------------------------------------------------------------- 網頁
 _PAGE_TEMPLATE = None
+_HISTORY_TEMPLATE = None
+
+
+def _history_template():
+    global _HISTORY_TEMPLATE
+    if _HISTORY_TEMPLATE is None:
+        with open(os.path.join(SCRIPTS, 'history.html'), 'r', encoding='utf-8') as f:
+            _HISTORY_TEMPLATE = f.read()
+    return _HISTORY_TEMPLATE
+
+
+def render_history_page(token=''):
+    return _history_template().replace('__TOKEN__', token)
 
 
 def _page_template():
@@ -1911,13 +1924,48 @@ def _merge_status(statuses):
     return 'EXECUTED' if s else 'NOOP'
 
 
-def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=None):
-    """把勾選項目按磁碟分組，逐碟跑既有的 do_delete，再合併成一份結果。
+def _personal_risk_path(path):
+    """是否為使用者個人檔案目錄；命中後本批至少列為 HIGH。"""
+    parts = str(path or '').replace('/', '\\').lower().split('\\')
+    return (len(parts) >= 4 and parts[1] == 'users'
+            and parts[3] in ('downloads', 'documents', 'pictures', 'videos'))
 
-    刻意不改 do_delete 的簽名與流程：它是「單碟刪除」這件事的唯一實作，
-    多碟只是外層排程。這樣備份、manifest、回收站、空間對比全部維持原行為，
-    只是每顆碟各一份——跨碟的合計另外寫在 delete_progress.json／last_delete.json。
-    """
+
+C_GB = 1024 * 1024 * 1024
+
+
+def _risk_summary(targets, effective):
+    """統一風險等級與原因；preview 與最終確認使用同一份規則。"""
+    if not targets:
+        return 'NONE', []
+    reasons = []
+    high = False
+    medium = False
+    for t in targets:
+        if t.get('action') == 'empty_recycle_bin':
+            high = True
+            reasons.append('包含回收站清空特殊动作')
+        if _personal_risk_path(t.get('path')):
+            high = True
+            reasons.append('包含个人文件目录')
+        if t.get('tier') == 'B':
+            medium = True
+            reasons.append('包含 B 级项目')
+    if effective >= 10 * C_GB:
+        high = True
+        reasons.append('有效清理大小达到 10 GiB')
+    elif effective >= C_GB:
+        medium = True
+        reasons.append('有效清理大小达到 1 GiB')
+    if high:
+        return 'HIGH', sorted(set(reasons))
+    if medium:
+        return 'MEDIUM', sorted(set(reasons))
+    return 'LOW', ['全部为 A 级缓存或临时项目']
+
+
+def prepare_delete_plan(cfg, paths, scans=None, live=False):
+    """產生預覽與最終刪除共用的驗證計畫；本函式不寫入、不刪除。"""
     scans = scans if scans is not None else load_scans(cfg)
     scan_by = {}
     for s in scans or []:
@@ -1929,27 +1977,84 @@ def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=No
             rejected.append({'path': p,
                              'reason': '不在本次掃描範圍內（請先分析該磁碟）'})
             continue
+        if live and scan_is_stale(cfg_on(cfg, d), scan_by[d]):
+            rejected.append({'path': p, 'reason': '掃描已過期，請先重新分析後再刪除'})
+            continue
         if d not in groups:
             groups[d] = []
             order.append(d)
         groups[d].append(p)
 
-    if not groups:
+    pre = []
+    targets_all = []
+    for d in order:
+        c = cfg_on(cfg, d)
+        items = build_items(c, scan_by[d])
+        targets, rej = validate_targets(c, groups[d], items, live=live)
+        for t in targets:
+            t['drive'] = d
+            t['letter'] = drive_key(d)
+        rejected.extend(rej)
+        pre.append((d, c, targets, items))
+        targets_all.extend(targets)
+
+    target_bytes = sum(item_bytes(t) for t in targets_all)
+    effective = effective_bytes(targets_all)
+    risk_level, risk_reasons = _risk_summary(targets_all, effective)
+    drive_counts, tier_counts, action_counts = {}, {}, {}
+    for t in targets_all:
+        letter = t['letter']
+        drive_counts[letter] = drive_counts.get(letter, 0) + 1
+        tier = str(t.get('tier') or 'UNKNOWN')
+        tier_counts[tier] = tier_counts.get(tier, 0) + 1
+        action = str(t.get('action') or 'direct')
+        action_counts[action] = action_counts.get(action, 0) + 1
+    return {
+        'order': order, 'groups': groups, 'rejected': rejected, 'pre': pre,
+        'targets': targets_all, 'grand_total': len(targets_all),
+        'target_bytes': target_bytes, 'effective_bytes': effective,
+        'risk_level': risk_level, 'risk_reasons': risk_reasons,
+        'drive_counts': drive_counts, 'tier_counts': tier_counts,
+        'action_counts': action_counts,
+    }
+
+
+def preview_delete(cfg, paths, scans=None):
+    """後端統一風險預覽；不做備份、不寫入、不刪除。"""
+    plan = prepare_delete_plan(cfg, paths, scans=scans, live=True)
+    targets = []
+    for t in plan['targets']:
+        targets.append({
+            'path': t['path'], 'drive': t['drive'], 'letter': t['letter'],
+            'bytes': item_bytes(t), 'mb': round(item_bytes(t) / MB, 1),
+            'tier': t.get('tier'), 'action': t.get('action'),
+            'denied': bool(t.get('denied')),
+        })
+    return {
+        'created': now_str(),
+        'status': 'READY' if targets else 'REJECTED',
+        'requested': len(paths), 'target_count': len(targets),
+        'targets': targets, 'rejected': plan['rejected'],
+        'target_bytes': plan['target_bytes'],
+        'effective_bytes': plan['effective_bytes'],
+        'target_mb': round(plan['target_bytes'] / MB, 1),
+        'effective_mb': round(plan['effective_bytes'] / MB, 1),
+        'risk_level': plan['risk_level'], 'risk_reasons': plan['risk_reasons'],
+        'drive_counts': plan['drive_counts'], 'tier_counts': plan['tier_counts'],
+        'action_counts': plan['action_counts'],
+    }
+
+
+def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=None):
+    """把勾選項目按磁碟分組，逐碟跑既有的 do_delete，再合併成一份結果。"""
+    plan = prepare_delete_plan(cfg, paths, scans=scans, live=False)
+    order, rejected = plan['order'], plan['rejected']
+    pre, grand_total = plan['pre'], plan['grand_total']
+    if not order:
         return {'created': now_str(), 'status': 'DRY_RUN' if dry_run else 'NOOP',
                 'requested': len(paths), 'target_count': 0, 'target_mb': 0,
                 'effective_mb': 0, 'rejected': rejected, 'per_drive': [],
                 'dry_run': dry_run}
-
-    # 先逐碟驗證一次：算出整批總數，進度條才不會每換一顆碟就從 0 重來
-    pre = []
-    grand_total = 0
-    for d in order:
-        c = cfg_on(cfg, d)
-        items = build_items(c, scan_by[d])
-        targets, rej = validate_targets(c, groups[d], items)
-        rejected.extend(rej)
-        pre.append((d, c, targets, items))
-        grand_total += len(targets)
 
     if dry_run:
         merged = {'created': now_str(), 'status': 'DRY_RUN',
@@ -2060,6 +2165,8 @@ def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=No
         'gain_note': ('觀測淨增是各碟合計，受其他程式寫入影響，不等於精確歸因；'
                       '帳面目標值請見 effective_mb。'),
         'rejected': rejected,
+        'risk_level': plan['risk_level'],
+        'risk_reasons': plan['risk_reasons'],
         'per_drive': per,
         'manifests': [p['manifest'] for p in per if p.get('manifest')],
         'logs': [p['log_path'] for p in per if p.get('log_path')],
@@ -2169,6 +2276,10 @@ class GuardServer:
         self._lock = threading.Lock()
         self._scan_lock = threading.Lock()
         self._delete_lock = threading.Lock()
+        self._history_lock = threading.Lock()
+        self._history_query_lock = threading.Lock()
+        self._history_store = None
+        self._history_error = None
         # 開頁要顯示「上次實際分析的範圍」，否則改了設定或只掃過一顆碟時，
         # 頁面會摻進一顆根本沒分析過的碟（顯示成 0 項），看起來像漏掃。
         self.scope = [norm_drive(d)
@@ -2217,6 +2328,60 @@ class GuardServer:
                     html = render_page(outer.cfg, outer.scans, outer.items,
                                        api=True, token=outer.token)
                     self._send(200, html.encode('utf-8'), 'text/html; charset=utf-8')
+                elif path == '/history':
+                    html = render_history_page(outer.token)
+                    self._send(200, html.encode('utf-8'), 'text/html; charset=utf-8')
+                elif path == '/api/history':
+                    q = parse_qs(urlsplit(self.path).query)
+                    try:
+                        page = max(1, int((q.get('page') or ['1'])[0]))
+                    except (TypeError, ValueError):
+                        page = 1
+                    filters = {
+                        'keyword': (q.get('keyword') or [''])[0].strip(),
+                        'drive': (q.get('drive') or ['ALL'])[0],
+                        'status': (q.get('status') or ['ALL'])[0],
+                        'backup_status': (q.get('backup_status') or ['ALL'])[0],
+                        'page': page, 'page_size': 50,
+                    }
+                    if len(filters['keyword']) > 128:
+                        return self._json({'error': '搜索关键词不能超过 128 个字符'}, 400)
+                    if filters['status'] not in (
+                            'ALL', 'RUNNING', 'EXECUTED', 'PARTIAL', 'ABORTED',
+                            'REJECTED', 'NOOP'):
+                        return self._json({'error': '状态筛选无效'}, 400)
+                    if filters['backup_status'] not in (
+                            'ALL', 'COMPLETE', 'NOT_REQUESTED', 'SKIPPED_SPACE',
+                            'FAILED', 'MISSING', 'CORRUPT', 'UNKNOWN'):
+                        return self._json({'error': '备份状态筛选无效'}, 400)
+                    try:
+                        with outer._history_query_lock:
+                            store = outer._get_history()
+                            store.import_all()
+                            result = store.list_runs(**filters)
+                        result.update({'degraded': False, 'error': None})
+                    except Exception as exc:
+                        result = {'runs': [], 'total': 0, 'page': page,
+                                  'page_size': 50, 'total_pages': 0,
+                                  'degraded': True, 'error': str(exc)}
+                    self._json(result)
+                elif path.startswith('/api/history/'):
+                    run_id = path[len('/api/history/'):]
+                    try:
+                        with outer._history_query_lock:
+                            store = outer._get_history()
+                            store.import_all()
+                            result = store.get_run(run_id)
+                        if not result:
+                            self._json({'error': 'not found'}, 404)
+                        else:
+                            items = result.get('items') or []
+                            if len(items) > 5000:
+                                result['items'] = items[:5000]
+                                result['items_truncated'] = True
+                            self._json(result)
+                    except Exception as exc:
+                        self._json({'error': str(exc), 'degraded': True}, 200)
                 elif path == '/api/state':
                     cache = {}
                     self._json({'drives': drive_summary_rows(outer.scans, disk_cache=cache),
@@ -2277,6 +2442,15 @@ class GuardServer:
                                        'created': totals['created'],
                                        'items': len(outer.items),
                                        'totals': totals})
+                if path == '/api/delete/preview':
+                    if outer._delete_lock.locked():
+                        return self._json({'error': '已有刪除作業正在進行'}, 409)
+                    paths = body.get('paths', [])
+                    if not isinstance(paths, list) or not paths:
+                        return self._json({'error': 'empty selection'}, 400)
+                    if len(paths) > 5000 or any(not isinstance(p, str) or not p for p in paths):
+                        return self._json({'error': '清理選擇格式或數量無效'}, 400)
+                    return self._json(preview_delete(outer.cfg, paths, scans=outer.scans))
                 if path == '/api/delete':
                     if not outer._delete_lock.acquire(blocking=False):
                         return self._json({'error': '已有刪除作業正在進行'}, 409)
@@ -2300,6 +2474,48 @@ class GuardServer:
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         self.url = 'http://%s:%d/' % (host, self.port)
+
+    def _get_history(self):
+        if self._history_store is not None:
+            return self._history_store
+        with self._history_lock:
+            if self._history_store is None:
+                import sqlite3
+                import history_store
+                db_path = os.path.join(out_dir(self.cfg), 'history.db')
+                for attempt in range(2):
+                    store = None
+                    try:
+                        store = history_store.HistoryStore(out_dir(self.cfg))
+                        store.import_all()
+                        self._history_store = store
+                        self._history_error = None
+                        break
+                    except sqlite3.DatabaseError as exc:
+                        if store is not None:
+                            try:
+                                store.close()
+                            except Exception:
+                                pass
+                        msg = str(exc).lower()
+                        if attempt == 0 and any(
+                                x in msg for x in ('corrupt', 'malformed', 'not a database')):
+                            stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+                            try:
+                                os.replace(db_path, db_path + '.corrupt.' + stamp)
+                                for suffix in ('-wal', '-shm'):
+                                    if os.path.exists(db_path + suffix):
+                                        os.replace(db_path + suffix,
+                                                   db_path + '.corrupt.' + stamp + suffix)
+                            except OSError:
+                                pass
+                            continue
+                        self._history_error = str(exc)
+                        raise
+                    except Exception as exc:
+                        self._history_error = str(exc)
+                        raise
+        return self._history_store
 
     def _load_scope(self, drives):
         """載入指定範圍的掃描快取。
@@ -2365,6 +2581,14 @@ class GuardServer:
         except Exception:
             pass
         self._stop.set()
+        with self._history_query_lock:
+            store = self._history_store
+            self._history_store = None
+            if store is not None:
+                try:
+                    store.close()
+                except Exception:
+                    pass
         if _ACTIVE_SERVER is self:
             _ACTIVE_SERVER = None
 
@@ -2913,6 +3137,18 @@ def cmd_selftest(cfg, with_ui=False):
             st = json.loads(r.read().decode('utf-8'))
         ok.append(('server /api/state', 'drives' in st and 'token' in st and
                    'totals' in st, ''))
+        preview_paths = [x['path'] for x in (a or allitems)[:1]]
+        if preview_paths:
+            req = urllib.request.Request(
+                srv.url + 'api/delete/preview',
+                data=json.dumps({'token': st['token'],
+                                 'paths': preview_paths}).encode('utf-8'),
+                headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                pv = json.loads(r.read().decode('utf-8'))
+            ok.append(('server delete preview',
+                       'risk_level' in pv and 'rejected' in pv,
+                       'status=%s risk=%s' % (pv.get('status'), pv.get('risk_level'))))
         ok.append(('server bound loopback', srv.httpd.server_address[0] == '127.0.0.1', ''))
     except Exception as e:
         ok.append(('server', False, str(e)))

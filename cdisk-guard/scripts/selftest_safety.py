@@ -244,6 +244,34 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(merged['used_bytes'], 2100)
         self.assertEqual(merged['free_pct'], 30.0)
 
+    def test_risk_preview_and_levels(self):
+        target = os.path.join(self.tmp, 'target')
+        os.makedirs(target)
+        item = self._item(target, nbytes=1024)
+        scan = self._scan()
+        with mock.patch.object(C, 'build_items', return_value=[item]):
+            preview = C.preview_delete(self.cfg, [target], scans=[scan])
+        self.assertEqual(preview['status'], 'READY')
+        self.assertEqual(preview['target_count'], 1)
+        self.assertEqual(preview['risk_level'], 'LOW')
+        self.assertEqual(preview['target_bytes'], 1024)
+        self.assertTrue(os.path.isdir(target))
+
+        old = self._scan()
+        old['created'] = '2000-01-01 00:00:00'
+        with mock.patch.object(C, 'build_items', return_value=[item]):
+            stale = C.preview_delete(self.cfg, [target], scans=[old])
+        self.assertEqual(stale['status'], 'REJECTED')
+        self.assertIn('過期', stale['rejected'][0]['reason'])
+
+        self.assertEqual(C._risk_summary([item], 1024)[0], 'LOW')
+        medium = dict(item, tier='B')
+        self.assertEqual(C._risk_summary([medium], 1024)[0], 'MEDIUM')
+        personal = dict(item, path=r'C:\Users\test\Downloads\file.zip')
+        self.assertEqual(C._risk_summary([personal], 1024)[0], 'HIGH')
+        recycle = dict(item, action='empty_recycle_bin')
+        self.assertEqual(C._risk_summary([recycle], 1024)[0], 'HIGH')
+
     def test_delete_mutex(self):
         self.assertTrue(C._DELETE_LOCK.acquire(blocking=False))
         try:

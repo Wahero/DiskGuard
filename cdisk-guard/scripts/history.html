@@ -1,0 +1,1023 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>清理歷史與稽核 · DiskGuard</title>
+<style>
+:root{
+  --bg:#0d1117; --bg2:#111820; --card:#161d26; --card2:#1b2530;
+  --line:#2a3644; --line-soft:#212c38; --tx:#e6edf3; --tx2:#a7b6c5; --tx3:#8294a6;
+  --a:#3fb950; --b:#d29922; --c:#f85149; --pri:#58a6ff; --danger:#da3633;
+  --ok-bg:#12261a; --ok-line:#2f6b3c; --warn-bg:#2a2210; --warn-line:#6b5518;
+  --bad-bg:#2a1618; --bad-line:#6b2626; --info-bg:#132132; --info-line:#2f5378;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{color-scheme:dark;scroll-behavior:smooth;overflow-x:hidden;overflow-x:clip}
+body{margin:0;overflow-x:hidden;overflow-x:clip;background:var(--bg);color:var(--tx);
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei","PingFang TC",sans-serif}
+body.drawer-open{overflow:hidden}
+::selection{background:#264f77;color:#fff}
+a{color:var(--pri);text-decoration:none;text-underline-offset:3px}
+a:hover{text-decoration:underline}
+button,input,select{font:inherit}
+button{cursor:pointer;border-radius:7px;border:1px solid var(--line);
+  background:var(--card2);color:var(--tx);padding:6px 11px;font-size:12.5px;
+  transition:border-color .15s,color .15s,background .15s}
+button:hover:not(:disabled){border-color:var(--pri);color:var(--pri)}
+button:active:not(:disabled){background:#22303d}
+button:disabled{opacity:.42;cursor:not-allowed}
+button.primary{background:#1c3a5e;border-color:var(--pri);color:#e6f2ff;font-weight:600}
+button.primary:hover:not(:disabled){background:#244f7d;color:#fff}
+button.ghost{background:transparent}
+button.linklike{border:0;background:transparent;color:var(--pri);padding:4px 6px}
+button.linklike:hover:not(:disabled){color:#9bcfff;text-decoration:underline;text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--pri);outline-offset:2px}
+input,select{caret-color:var(--pri)}
+code{font-family:Consolas,"Courier New",monospace;font-size:11.5px;color:#b8d8f5;
+  background:#0c131a;padding:1px 5px;border-radius:4px;word-break:break-all}
+pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:11.5px/1.6 Consolas,"Courier New",monospace}
+.wrap{max-width:1200px;min-width:0;margin:0 auto;padding:14px 16px 40px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.num{font-variant-numeric:tabular-nums}
+.muted{color:var(--tx3)}
+.nowrap{white-space:nowrap}
+
+/* Inherit the report page's compact dark header and cool-grey surfaces. */
+.hero{border:1px solid var(--line);border-radius:12px;padding:13px 18px 14px;
+  background:linear-gradient(180deg,#141c26,#111820)}
+.topline{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.back{font-size:12.5px;display:inline-flex;align-items:center;gap:7px}
+.local{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--tx2);
+  border:1px solid var(--line);border-radius:20px;padding:2px 9px;white-space:nowrap}
+.local svg{width:13px;height:13px;color:var(--a)}
+.titleline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+h1{font-size:18px;margin:0;letter-spacing:.3px;font-weight:650}
+.lede{margin:5px 0 0;color:var(--tx2);font-size:12.5px}
+.summaryline{margin-top:10px;padding-top:9px;border-top:1px solid var(--line);
+  color:var(--tx3);font-size:11.5px;font-variant-numeric:tabular-nums}
+.summaryline b{color:var(--tx);font-weight:600}
+
+.filters{position:sticky;top:0;z-index:20;margin:12px 0 10px;padding:10px 12px;
+  border:1px solid var(--line);border-radius:10px;background:rgba(17,24,32,.97);
+  backdrop-filter:blur(10px)}
+.filter-grid{display:grid;grid-template-columns:minmax(190px,1.5fr) repeat(3,minmax(125px,.7fr)) auto;
+  gap:8px;align-items:end}
+.field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.field label{font-size:10.5px;color:var(--tx3);letter-spacing:.2px}
+.field input,.field select{width:100%;min-width:0;font-size:12.5px;background:var(--card2);
+  border:1px solid var(--line);color:var(--tx);border-radius:7px;padding:6px 9px;outline:none}
+.field input::placeholder{color:var(--tx3);opacity:1}
+.field input:focus,.field select:focus{border-color:var(--pri)}
+.filter-actions{display:flex;gap:7px;align-items:center}
+.filter-error{margin:7px 0 0;color:#ff9b95;font-size:11.5px}
+
+.notice{margin:0 0 10px;border:1px solid var(--warn-line);border-radius:9px;
+  background:var(--warn-bg);padding:10px 12px;color:#f0d9a8;font-size:12px}
+.notice strong{display:block;color:#ffd98a;font-size:12.5px;margin-bottom:2px}
+.notice p{margin:2px 0 6px}
+.notice details{margin-top:6px}
+.notice summary{cursor:pointer;color:#f0d9a8;font-size:11.5px}
+.notice pre{margin-top:5px;color:#f0d9a8;max-height:140px;overflow:auto}
+.notice.error{border-color:var(--bad-line);background:var(--bad-bg);color:#ffc9c9}
+.notice.error strong{color:#ff9b95}
+.raw-files{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.raw-files code{color:#f0d9a8;background:#211b10;border:1px solid #4f3d17}
+
+main{min-width:0;max-width:100%}
+.panel{min-width:0;max-width:100%;border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
+.panel-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;
+  padding:10px 14px;border-bottom:1px solid var(--line);background:#131a22}
+.panel-head h2{font-size:13.5px;margin:0;font-weight:650;scroll-margin-top:90px}
+.panel-head span{font-size:11.5px;color:var(--tx3);font-variant-numeric:tabular-nums}
+.table-wrap{min-width:0;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{background:#131a22;color:var(--tx3);text-align:left;font-weight:600;padding:7px 11px;
+  font-size:10.5px;letter-spacing:.2px;white-space:nowrap;border-bottom:1px solid var(--line)}
+td{padding:9px 11px;border-top:1px solid var(--line-soft);vertical-align:top}
+tbody tr:first-child td{border-top:0}
+tbody tr:hover td{background:#1a2330}
+.history-table{table-layout:fixed;min-width:980px}
+.history-table .col-time{width:150px}
+.history-table .col-run{width:220px}
+.history-table .col-status{width:105px}
+.history-table .col-count{width:165px}
+.history-table .col-bytes{width:145px}
+.history-table .col-backup{width:135px}
+.history-table .col-action{width:66px}
+.cell-title{color:var(--tx);font-weight:600}
+.cell-sub{margin-top:2px;color:var(--tx3);font-size:10.5px;line-height:1.5}
+.run-id{display:block;margin-top:3px;padding:0;background:transparent;color:#a5d6ff;font-size:10.5px}
+.scope-list{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px}
+.scope{display:inline-block;max-width:100%;overflow-wrap:anywhere;border:1px solid var(--info-line);border-radius:4px;
+  background:var(--info-bg);color:#cfe4ff;padding:0 5px;font-size:10px;font-weight:600}
+.badge{display:inline-block;max-width:100%;padding:1px 6px;border:1px solid var(--line);border-radius:5px;
+  background:#18212b;color:var(--tx2);font-size:10.5px;font-weight:600;line-height:1.6;
+  overflow-wrap:anywhere;white-space:normal}
+.badge.success{color:#7ee787;background:var(--ok-bg);border-color:var(--ok-line)}
+.badge.warning{color:#f0cc6b;background:var(--warn-bg);border-color:var(--warn-line)}
+.badge.danger{color:#ff9b95;background:var(--bad-bg);border-color:var(--bad-line)}
+.badge.info{color:#a5d6ff;background:var(--info-bg);border-color:var(--info-line)}
+.badge.neutral{color:var(--tx2);background:#18212b;border-color:var(--line)}
+.byte-main{font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+.byte-raw{color:var(--tx3);font-size:10px;margin-top:1px;font-variant-numeric:tabular-nums}
+
+.state-box{padding:28px 20px;text-align:center;color:var(--tx2)}
+.state-box h3{margin:0 0 5px;color:var(--tx);font-size:14px;font-weight:650}
+.state-box p{max-width:620px;margin:0 auto 13px;font-size:12.5px;color:var(--tx2)}
+.state-actions{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
+.loading-line{display:flex;justify-content:center;align-items:center;gap:8px;margin-bottom:16px;
+  color:var(--tx2);font-size:12.5px}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid #2a3644;
+  border-top-color:var(--pri);border-radius:50%;animation:spin .8s linear infinite;flex:0 0 auto}
+@keyframes spin{to{transform:rotate(360deg)}}
+.skeleton-stack{max-width:760px;margin:0 auto;border:1px solid var(--line-soft);border-radius:8px;overflow:hidden}
+.skeleton-row{height:38px;border-top:1px solid var(--line-soft);position:relative}
+.skeleton-row:first-child{border-top:0}
+.skeleton-row::before{content:"";position:absolute;inset:9px 12px;border-radius:4px;background:#202c38;
+  animation:pulse 1.4s ease-in-out infinite}
+.skeleton-row:nth-child(2)::before{right:28%}
+.skeleton-row:nth-child(3)::before{right:45%}
+@keyframes pulse{50%{opacity:.48}}
+
+.pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:10px 14px;border-top:1px solid var(--line);background:#131a22}
+.page-info{color:var(--tx3);font-size:11.5px;font-variant-numeric:tabular-nums}
+.page-buttons{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.page-buttons button{min-width:31px;padding:4px 8px;font-variant-numeric:tabular-nums}
+.page-buttons button[aria-current="page"]{background:#1c3a5e;border-color:var(--pri);color:#e6f2ff;font-weight:650}
+.ellipsis{color:var(--tx3);padding:0 2px;font-size:12px}
+.foot{margin-top:14px;color:var(--tx3);font-size:11.5px}
+.foot p{margin:3px 0}
+
+/* Detail drawer: the list remains mounted, so a detail failure never loses the audit index. */
+.drawer-mask{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.72);animation:fade-in .18s ease-out}
+.drawer{position:fixed;inset:0 0 0 auto;z-index:101;width:min(900px,94vw);display:flex;flex-direction:column;
+  background:var(--bg2);border-left:1px solid #33455a;box-shadow:-16px 0 48px rgba(0,0,0,.45);
+  animation:drawer-in .2s ease-out}
+@keyframes fade-in{from{opacity:0}to{opacity:1}}
+@keyframes drawer-in{from{transform:translateX(24px);opacity:.6}to{transform:translateX(0);opacity:1}}
+.drawer-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;
+  padding:15px 18px;border-bottom:1px solid var(--line);background:#141c26}
+.drawer-head h2{margin:0;font-size:16px;font-weight:650}
+.drawer-head p{margin:3px 0 0;color:var(--tx3);font-size:11px;word-break:break-all}
+.drawer-close{flex:0 0 auto;min-width:34px;padding:4px 9px;font-size:16px;line-height:1.3}
+.drawer-body{flex:1;min-height:0;overflow:auto;padding:15px 18px 28px;overscroll-behavior:contain}
+.drawer-body::-webkit-scrollbar,.table-wrap::-webkit-scrollbar{width:10px;height:10px}
+.drawer-body::-webkit-scrollbar-track,.table-wrap::-webkit-scrollbar-track{background:#111820}
+.drawer-body::-webkit-scrollbar-thumb,.table-wrap::-webkit-scrollbar-thumb{background:#33455a;border:2px solid #111820;border-radius:8px}
+.drawer-section{margin-top:20px}
+.drawer-section:first-child{margin-top:0}
+.section-title{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  margin:0 0 8px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.section-title h3{margin:0;font-size:13.5px;font-weight:650}
+.section-title span{font-size:11px;color:var(--tx3);font-variant-numeric:tabular-nums}
+.section-note{margin:0 0 9px;color:var(--tx3);font-size:11.5px}
+.facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid var(--line);
+  border-radius:9px;overflow:hidden;background:var(--card)}
+.fact{min-width:0;padding:8px 11px;border-top:1px solid var(--line-soft)}
+.fact:nth-child(-n+2){border-top:0}
+.fact:nth-child(even){border-left:1px solid var(--line-soft)}
+.fact.wide{grid-column:1/-1;border-left:0}
+.fact dt{margin:0 0 2px;color:var(--tx3);font-size:10.5px}
+.fact dd{margin:0;color:var(--tx);font-size:12px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.path-list{border:1px solid var(--line);border-radius:9px;overflow:hidden;background:var(--card)}
+.path-entry{padding:8px 11px;border-top:1px solid var(--line-soft)}
+.path-entry:first-child{border-top:0}
+.path-entry .path-label{display:block;margin-bottom:3px;color:var(--tx3);font-size:10.5px}
+.raw-path{display:block;padding:0;background:transparent;color:#b8d8f5;font-size:11.5px;
+  white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all;user-select:text}
+.detail-table{min-width:900px}
+.detail-table .path-col{width:310px}
+.detail-table .bytes-col{width:105px}
+.detail-table .state-col{width:120px}
+.detail-table .count-col{width:105px}
+.detail-table .error-col{width:220px}
+.item-path{display:block;padding:0;background:transparent;color:#b8d8f5;font-size:11px;
+  white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all;user-select:text}
+.item-meta{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px}
+.item-meta .badge{font-size:9.5px;padding:0 4px}
+.errors{max-height:130px;overflow:auto;color:#ffc9c9;background:#211418;border:1px solid #4d292d;
+  border-radius:5px;padding:5px 7px;font-size:10.5px}
+.artifact-table{min-width:720px}
+.artifact-table .path-col{width:42%}
+.child-list{display:flex;flex-direction:column;gap:7px}
+.child-row{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  border:1px solid var(--line);border-radius:8px;background:var(--card);padding:9px 11px}
+.child-row .child-main{min-width:0}
+.child-row .child-id{display:block;color:#b8d8f5;font:11px/1.5 Consolas,"Courier New",monospace;word-break:break-all}
+.child-row .child-meta{margin-top:2px;color:var(--tx3);font-size:10.5px}
+.inline-empty{border:1px dashed var(--line);border-radius:8px;padding:15px;color:var(--tx3);
+  text-align:center;font-size:12px;background:#131a22}
+.detail-pagination{margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.detail-pagination .page-buttons button{min-width:30px}
+
+@media(max-width:900px){
+  .filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .field.keyword{grid-column:1/-1}
+  .filter-actions{justify-content:flex-end}
+}
+@media(max-width:620px){
+  .wrap{padding:10px 10px 28px}
+  .hero{padding:11px 12px 12px}
+  .filters{position:static;margin:10px 0;padding:9px}
+  .filter-grid{grid-template-columns:1fr}
+  .field.keyword{grid-column:auto}
+  .filter-actions{justify-content:flex-start;flex-wrap:wrap}
+  .titleline{margin-top:8px}
+  h1{font-size:17px}
+  .summaryline{line-height:1.7}
+  .panel-head{padding:9px 11px}
+  .state-box{padding:23px 14px}
+  .pagination{align-items:flex-start;flex-direction:column;padding:9px 11px}
+  .history-table,.history-table tbody{display:block;width:100%;min-width:0}
+  .history-table colgroup,.history-table thead{display:none}
+  .history-table tr{display:block;padding:9px 11px;border-top:1px solid var(--line-soft)}
+  .history-table tbody tr:first-child{border-top:0}
+  .history-table td{display:block;padding:4px 0;border:0;white-space:normal}
+  .history-table td::before{content:attr(data-label);display:block;margin-bottom:1px;color:var(--tx3);font-size:10px}
+  .history-table td:last-child::before{display:none}
+  .history-table td:last-child{text-align:right}
+  .drawer{width:100vw;border-left:0}
+  .drawer-head{padding:12px 13px}
+  .drawer-body{padding:13px 12px 24px}
+  .facts{grid-template-columns:1fr}
+  .fact:nth-child(2){border-top:1px solid var(--line-soft)}
+  .fact:nth-child(even){border-left:0}
+  .fact.wide{grid-column:auto}
+  .child-row{align-items:flex-start;flex-direction:column}
+}
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
+</style>
+</head>
+<body>
+<!--
+SURFACE: Operate — a read-only audit index, not another cleanup console.
+VISUAL WORLD: Inherit page.html: #0d1117 ground, cool grey panels, blue actions, compact tables.
+STORY: Find a run, verify its recorded outcome, inspect raw paths and artifact integrity.
+FIRST VIEWPORT: Report link and local-only status, filters, then the 50-row audit index.
+FORM: Dense list plus right-side detail drawer; no destructive or recovery actions.
+FINISH: Every API string is escaped; loading, empty, error, degraded and keyboard states are verified.
+-->
+<div class="wrap">
+  <header class="hero">
+    <div class="topline">
+      <a class="back" href="/"><span aria-hidden="true">←</span> 返回清理報告</a>
+      <span class="local">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 1.5 13 3v4.2c0 3.1-2.1 5.7-5 7.3-2.9-1.6-5-4.2-5-7.3V3l5-1.5Z"/><path d="m5.6 7.8 1.6 1.6 3.2-3.3"/></svg>
+        本機唯讀
+      </span>
+    </div>
+    <div class="titleline">
+      <h1>清理歷史與稽核</h1>
+      <span class="badge info" id="modeChip">載入中</span>
+    </div>
+    <p class="lede">逐次核對清理範圍、逐項結果與稽核附件。所有內容來自 DiskGuard 本機服務，不會向外部傳送。</p>
+    <div class="summaryline" id="summary" role="status" aria-live="polite">正在讀取清理記錄…</div>
+  </header>
+
+  <section class="filters" aria-labelledby="filterTitle">
+    <h2 class="sr-only" id="filterTitle">篩選清理記錄</h2>
+    <form id="filterForm" novalidate>
+      <div class="filter-grid">
+        <div class="field keyword">
+          <label for="keyword">關鍵詞</label>
+          <input id="keyword" name="keyword" type="search" maxlength="128" autocomplete="off" placeholder="執行 ID、路徑、盤符或狀態…">
+        </div>
+        <div class="field">
+          <label for="drive">盤符</label>
+          <select id="drive" name="drive">
+            <option value="ALL">全部盤符</option>
+            <option value="A">A:</option><option value="B">B:</option><option value="C">C:</option>
+            <option value="D">D:</option><option value="E">E:</option><option value="F">F:</option>
+            <option value="G">G:</option><option value="H">H:</option><option value="I">I:</option>
+            <option value="J">J:</option><option value="K">K:</option><option value="L">L:</option>
+            <option value="M">M:</option><option value="N">N:</option><option value="O">O:</option>
+            <option value="P">P:</option><option value="Q">Q:</option><option value="R">R:</option>
+            <option value="S">S:</option><option value="T">T:</option><option value="U">U:</option>
+            <option value="V">V:</option><option value="W">W:</option><option value="X">X:</option>
+            <option value="Y">Y:</option><option value="Z">Z:</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="status">清理狀態</label>
+          <select id="status" name="status">
+            <option value="ALL">全部狀態</option>
+            <option value="EXECUTED">已完成</option><option value="PARTIAL">部分殘留</option>
+            <option value="ABORTED">已中斷</option><option value="REJECTED">已拒絕</option>
+            <option value="NOOP">無動作</option><option value="RUNNING">進行中</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="backupStatus">備份狀態</label>
+          <select id="backupStatus" name="backup_status">
+            <option value="ALL">全部備份狀態</option>
+            <option value="COMPLETE">已建立備份</option><option value="NOT_REQUESTED">未建立備份</option>
+            <option value="SKIPPED_SPACE">空間不足略過</option><option value="FAILED">備份失敗</option>
+            <option value="MISSING">備份缺失</option><option value="CORRUPT">備份損毀</option>
+            <option value="UNKNOWN">狀態未知</option>
+          </select>
+        </div>
+        <div class="filter-actions">
+          <button id="resetFilters" type="button" class="ghost">清除篩選</button>
+          <button id="reload" type="button" class="primary">重新載入</button>
+        </div>
+      </div>
+      <p class="filter-error" id="filterError" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <div id="notice" aria-live="polite"></div>
+
+  <main>
+    <section class="panel" aria-labelledby="listTitle">
+      <div class="panel-head">
+        <h2 id="listTitle">執行記錄</h2>
+        <span id="listMeta">每頁 50 筆</span>
+      </div>
+      <div id="listState" aria-live="polite"></div>
+      <div class="table-wrap" id="listWrap" hidden>
+        <table class="history-table">
+          <caption class="sr-only">DiskGuard 清理執行記錄，每頁五十筆</caption>
+          <colgroup>
+            <col class="col-time"><col class="col-run"><col class="col-status"><col class="col-count">
+            <col class="col-bytes"><col class="col-backup"><col class="col-action">
+          </colgroup>
+          <thead><tr>
+            <th scope="col">開始／結束</th><th scope="col">執行與範圍</th><th scope="col">狀態</th>
+            <th scope="col">項目結果</th><th scope="col">目標／有效位元組</th>
+            <th scope="col">備份狀態</th><th scope="col"><span class="sr-only">操作</span></th>
+          </tr></thead>
+          <tbody id="historyRows"></tbody>
+        </table>
+      </div>
+      <nav class="pagination" id="pagination" aria-label="清理記錄分頁" hidden></nav>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>路徑與時間均保留記錄中的原始值；附件「存在」僅表示查詢當時的狀態，「完整性已驗證」不代表可撤銷清理。</p>
+    <p>cdisk-guard · 純 HTML／CSS／JavaScript · 零外部資源</p>
+  </footer>
+</div>
+
+<div class="drawer-mask" id="drawerMask" hidden></div>
+<aside class="drawer" id="detailDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" aria-describedby="drawerSubtitle" tabindex="-1" hidden>
+  <div class="drawer-head">
+    <div>
+      <h2 id="drawerTitle">清理詳情</h2>
+      <p id="drawerSubtitle"></p>
+    </div>
+    <button class="drawer-close" id="closeDrawer" type="button" aria-label="關閉詳情">×</button>
+  </div>
+  <div class="drawer-body" id="drawerBody" aria-live="polite" aria-busy="true"></div>
+</aside>
+
+<script>
+(() => {
+  'use strict';
+
+  const TOKEN = '__TOKEN__';
+  const PAGE_SIZE = 50;
+  const DETAIL_PAGE_SIZE = 50;
+  const $ = id => document.getElementById(id);
+
+  const STATUS = {
+    RUNNING:['進行中','info'], EXECUTED:['已完成','success'], PARTIAL:['部分殘留','warning'],
+    ABORTED:['已中斷','danger'], REJECTED:['已拒絕','danger'], NOOP:['無動作','neutral']
+  };
+  const BACKUP = {
+    COMPLETE:['已建立備份','success'], NOT_REQUESTED:['未建立備份','neutral'],
+    SKIPPED_SPACE:['空間不足略過','warning'], FAILED:['備份失敗','danger'],
+    MISSING:['備份缺失','danger'], CORRUPT:['備份損毀','danger'], UNKNOWN:['狀態未知','warning']
+  };
+  const KIND = {
+    SINGLE:['單碟清理'], MANUAL:['手動清理'], SCHEDULED:['排程清理'],
+    MULTI_DRIVE:['多碟清理'], MULTI:['多碟清理'], IMPORTED:['匯入記錄'], AUTO:['自動清理']
+  };
+  const ACTION = {
+    direct:['直接刪除'], thumbcache_only:['僅縮圖快取'], empty_recycle_bin:['清空回收站'],
+    skipped:['已略過'], rejected:['已拒絕']
+  };
+  const INTEGRITY = {
+    VALID:['完整性已驗證','success'], MISSING:['檔案缺失','danger'],
+    CORRUPT:['完整性異常','danger'], UNKNOWN:['未驗證','warning']
+  };
+  const ARTIFACT = {
+    MANIFEST:['清理清單'], RESULT:['執行結果'], JOURNAL:['逐項日誌'],
+    LOG:['日誌'], BACKUP:['備份'], OUTCOMES:['逐項結果']
+  };
+
+  const state = {keyword:'', drive:'ALL', status:'ALL', backupStatus:'ALL', page:1, loading:false};
+  const list = {seq:0, controller:null, data:null};
+  const detail = {seq:0, controller:null, runId:null, data:null, itemPage:1, returnFocus:null};
+
+  const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => (
+    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]
+  ));
+  const text = value => value == null ? '' : String(value);
+  const number = value => {
+    if (value == null || value === '' || typeof value === 'boolean') return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const count = value => {
+    const n = number(value);
+    return n == null ? '—' : n.toLocaleString('zh-Hant');
+  };
+  const formatBytes = value => {
+    const n = number(value);
+    if (n == null) return '—';
+    if (n < 1024) return n.toLocaleString('zh-Hant') + ' B';
+    const units = ['KB','MB','GB','TB','PB'];
+    let amount = n / 1024, index = 0;
+    while (amount >= 1024 && index < units.length - 1) { amount /= 1024; index++; }
+    return amount.toLocaleString('zh-Hant', {maximumFractionDigits:2}) + ' ' + units[index];
+  };
+  const rawBytes = value => {
+    const n = number(value);
+    return n == null ? '原始位元組未知' : n.toLocaleString('zh-Hant') + ' bytes';
+  };
+  const label = (map, value) => {
+    const raw = text(value), upper = raw.toUpperCase();
+    if (Object.prototype.hasOwnProperty.call(map, raw)) return map[raw];
+    if (Object.prototype.hasOwnProperty.call(map, upper)) return map[upper];
+    return [raw || '未記錄','neutral'];
+  };
+  const badge = (map, value) => {
+    const [name, tone] = label(map, value);
+    return '<span class="badge ' + tone + '">' + esc(name) + '</span>';
+  };
+  const activeFilters = () => state.keyword !== '' || state.drive !== 'ALL'
+    || state.status !== 'ALL' || state.backupStatus !== 'ALL';
+  const apiURL = (path, params) => path + (params ? '?' + params.toString() : '');
+  const requestOptions = () => ({
+    method:'GET', cache:'no-store', credentials:'same-origin',
+    headers:{'Accept':'application/json','X-DiskGuard-Token':TOKEN}
+  });
+
+  async function readJSON(response) {
+    const body = await response.text();
+    try { return JSON.parse(body); }
+    catch (_) { throw new Error('本機服務回傳了無法解析的資料。'); }
+  }
+
+  function friendlyError(error) {
+    if (error && error.name === 'AbortError') return '';
+    if (error instanceof TypeError) return '本機歷史服務未回應，請確認 DiskGuard 本機服務正在運行。';
+    return text(error && error.message ? error.message : error) || '讀取失敗，請稍後重試。';
+  }
+
+  function queryParams() {
+    const params = new URLSearchParams();
+    params.set('keyword', state.keyword);
+    params.set('drive', state.drive);
+    params.set('status', state.status);
+    params.set('backup_status', state.backupStatus);
+    params.set('page', String(state.page));
+    return params;
+  }
+
+  function setFilterError(message) {
+    $('filterError').textContent = message;
+    $('filterError').hidden = !message;
+  }
+
+  function readForm() {
+    const keyword = $('keyword').value.trim();
+    if (keyword.length > 128) {
+      setFilterError('搜尋關鍵詞不能超過 128 個字元。');
+      $('keyword').focus();
+      return false;
+    }
+    setFilterError('');
+    state.keyword = keyword;
+    state.drive = $('drive').value;
+    state.status = $('status').value;
+    state.backupStatus = $('backupStatus').value;
+    return true;
+  }
+
+  function resetForm() {
+    $('filterForm').reset();
+    $('keyword').value = '';
+    $('drive').value = 'ALL';
+    $('status').value = 'ALL';
+    $('backupStatus').value = 'ALL';
+  }
+
+  function applyFilters() {
+    if (!readForm()) return;
+    state.page = 1;
+    loadHistory();
+  }
+
+  function renderListLoading() {
+    $('listState').hidden = false;
+    $('listWrap').hidden = true;
+    $('pagination').hidden = true;
+    $('listState').innerHTML = '<div class="state-box" role="status">'
+      + '<div class="loading-line"><span class="spin" aria-hidden="true"></span><span>正在讀取清理記錄…</span></div>'
+      + '<div class="skeleton-stack" aria-hidden="true">'
+      + '<div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div>'
+      + '<div class="skeleton-row"></div><div class="skeleton-row"></div></div></div>';
+  }
+
+  function normalizeList(payload) {
+    const total = Math.max(0, Math.floor(number(payload.total) || 0));
+    const computedPages = total ? Math.ceil(total / PAGE_SIZE) : 0;
+    let totalPages = number(payload.total_pages);
+    if (totalPages == null || (total > 0 && totalPages < computedPages)) totalPages = computedPages;
+    totalPages = Math.max(0, Math.floor(totalPages));
+    let page = Math.floor(number(payload.page) || state.page);
+    page = Math.max(1, page);
+    if (totalPages > 0) page = Math.min(page, totalPages);
+    return {
+      runs:payload.runs.filter(run => run && typeof run === 'object'), total, page, totalPages,
+      pageSize:PAGE_SIZE, degraded:!!payload.degraded,
+      error:text(payload.error)
+    };
+  }
+
+  async function loadHistory() {
+    const seq = ++list.seq;
+    if (list.controller) list.controller.abort();
+    list.controller = new AbortController();
+    state.loading = true;
+    $('summary').setAttribute('aria-busy','true');
+    $('modeChip').textContent = '載入中';
+    $('modeChip').className = 'badge info';
+    $('listMeta').textContent = list.data ? '更新中…' : '每頁 50 筆';
+    if (!list.data) renderListLoading();
+    else {
+      $('listState').hidden = true;
+      $('listWrap').setAttribute('aria-busy','true');
+      renderPagination();
+    }
+
+    try {
+      const response = await fetch(apiURL('/api/history', queryParams()), {
+        ...requestOptions(), signal:list.controller.signal
+      });
+      const payload = await readJSON(response);
+      if (seq !== list.seq) return;
+      if (!response.ok) throw new Error(text(payload && payload.error) || ('HTTP ' + response.status));
+      if (!payload || !Array.isArray(payload.runs)) throw new Error('歷史服務回傳的資料格式不正確。');
+      if (payload.error && !payload.degraded) throw new Error(text(payload.error));
+      list.data = normalizeList(payload);
+      state.page = list.data.page;
+      state.loading = false;
+      renderHistory();
+    } catch (error) {
+      if (seq !== list.seq || (error && error.name === 'AbortError')) return;
+      list.data = null;
+      renderListError(friendlyError(error));
+    } finally {
+      if (seq === list.seq) {
+        state.loading = false;
+        $('summary').setAttribute('aria-busy','false');
+        $('listWrap').setAttribute('aria-busy','false');
+      }
+    }
+  }
+
+  function renderNotice(data) {
+    const box = $('notice');
+    if (!data.degraded) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="notice" role="status">'
+      + '<strong>歷史索引暫時不可用</strong>'
+      + '<p>目前以降級模式顯示；刪除功能不受影響。可前往 DiskGuard 的 data 目錄查看原始 JSON、JSONL 與日誌。</p>'
+      + '<code>cdisk-guard/data/</code>'
+      + '<div class="raw-files"><code>execution_result_*.json</code><code>execution_manifest_*.json</code>'
+      + '<code>*.outcomes.jsonl</code><code>backups/</code></div>'
+      + (data.error ? '<details><summary>服務訊息</summary><pre>' + esc(data.error) + '</pre></details>' : '')
+      + '</div>';
+  }
+
+  function scopeHTML(scope) {
+    if (!Array.isArray(scope) || !scope.length) return '<span class="cell-sub">範圍未記錄</span>';
+    return '<div class="scope-list">' + scope.map(value => '<span class="scope">' + esc(value) + '</span>').join('') + '</div>';
+  }
+
+  function runRowHTML(run) {
+    const id = text(run.run_id);
+    const started = text(run.started_at) || '開始時間未記錄';
+    const finished = text(run.finished_at);
+    const kind = label(KIND, run.kind)[0];
+    const target = count(run.target_count), requested = count(run.requested_count);
+    const removed = count(run.fully_removed), partial = count(run.partial);
+    const targetBytes = formatBytes(run.target_bytes), effectiveBytes = formatBytes(run.effective_bytes);
+    return '<tr>'
+      + '<td data-label="開始／結束"><div class="cell-title num">' + esc(started) + '</div>'
+      + '<div class="cell-sub num">結束：' + esc(finished || '未記錄') + '</div></td>'
+      + '<td data-label="執行與範圍"><div class="cell-title">' + esc(kind) + '</div>' + scopeHTML(run.scope)
+      + '<code class="run-id" title="' + esc(id) + '">' + esc(id || '執行 ID 未記錄') + '</code></td>'
+      + '<td data-label="狀態">' + badge(STATUS, run.status) + '<div class="cell-sub">' + esc(text(run.status) || '未記錄') + '</div></td>'
+      + '<td data-label="項目結果"><div class="cell-title num">目標 ' + target + ' ／ 要求 ' + requested + '</div>'
+      + '<div class="cell-sub num">完全移除 ' + removed + ' · 部分殘留 ' + partial + '</div></td>'
+      + '<td data-label="目標／有效位元組"><div class="byte-main" title="' + esc(rawBytes(run.target_bytes)) + '">' + esc(targetBytes) + '</div>'
+      + '<div class="byte-raw" title="' + esc(rawBytes(run.effective_bytes)) + '">有效 ' + esc(effectiveBytes) + '</div></td>'
+      + '<td data-label="備份狀態">' + badge(BACKUP, run.backup_status) + '<div class="cell-sub">' + esc(text(run.backup_status) || '未記錄') + '</div></td>'
+      + '<td data-label="操作"><button type="button" class="linklike" data-open-run="' + esc(id) + '"'
+      + (id ? '' : ' disabled') + ' aria-label="查看執行 ' + esc(id || '記錄') + ' 的詳情">詳情</button></td>'
+      + '</tr>';
+  }
+
+  function pageSequence(current, total) {
+    if (total <= 7) return Array.from({length:total}, (_, i) => i + 1);
+    const pages = new Set([1, total, current - 1, current, current + 1]);
+    const valid = [...pages].filter(p => p >= 1 && p <= total).sort((a,b) => a - b);
+    const result = [];
+    valid.forEach((p, i) => {
+      if (i && p - valid[i - 1] > 1) result.push('…');
+      result.push(p);
+    });
+    return result;
+  }
+
+  function renderPagination() {
+    const nav = $('pagination');
+    if (!list.data || !list.data.totalPages) { nav.hidden = true; nav.innerHTML = ''; return; }
+    const {page, totalPages, total} = list.data;
+    nav.hidden = false;
+    let buttons = '<button type="button" data-page="1" aria-label="第一頁"'
+      + (state.loading || page === 1 ? ' disabled' : '') +'>首頁</button>'
+      + '<button type="button" data-page="' + (page - 1) + '" aria-label="上一頁"'
+      + (state.loading || page === 1 ? ' disabled' : '') +'>上一頁</button>';
+    pageSequence(page, totalPages).forEach(p => {
+      if (p === '…') { buttons += '<span class="ellipsis" aria-hidden="true">…</span>'; return; }
+      buttons += '<button type="button" data-page="' + p + '" aria-label="第 ' + p + ' 頁"'
+        + (p === page ? ' aria-current="page"' : '') + (state.loading ? ' disabled' : '') + '>' + p + '</button>';
+    });
+    buttons += '<button type="button" data-page="' + (page + 1) + '" aria-label="下一頁"'
+      + (state.loading || page === totalPages ? ' disabled' : '') +'>下一頁</button>'
+      + '<button type="button" data-page="' + totalPages + '" aria-label="最後一頁"'
+      + (state.loading || page === totalPages ? ' disabled' : '') +'>末頁</button>';
+    nav.innerHTML = '<div class="page-info">共 ' + count(total) + ' 筆 · 每頁 50 筆 · 第 '
+      + page + ' / ' + totalPages + ' 頁</div><div class="page-buttons">' + buttons + '</div>';
+  }
+
+  function renderEmpty() {
+    const filtered = activeFilters();
+    $('listState').innerHTML = '<div class="state-box"><h3>' + (filtered ? '沒有符合篩選的記錄' : '尚无清理記錄')
+      + '</h3><p>' + (filtered ? '請調整關鍵詞或狀態篩選，也可以清除條件後重新查看。'
+      : '完成一次手動清理後，記錄會出現在這裡。') + '</p><div class="state-actions">'
+      + (filtered ? '<button type="button" class="primary" data-action="clear-filters">清除篩選</button>' : '')
+      + '<button type="button" class="ghost" data-action="retry-list">重新載入</button></div></div>';
+  }
+
+  function renderListError(message) {
+    $('notice').innerHTML = '';
+    $('listState').hidden = false;
+    $('listWrap').hidden = true;
+    $('pagination').hidden = true;
+    $('listMeta').textContent = '讀取失敗';
+    $('modeChip').textContent = '讀取失敗';
+    $('modeChip').className = 'badge danger';
+    $('summary').textContent = '無法讀取清理記錄。';
+    $('listState').innerHTML = '<div class="state-box" role="alert"><h3>無法讀取清理歷史</h3>'
+      + '<p>' + esc(message) + '</p><div class="state-actions">'
+      + '<button type="button" class="primary" data-action="retry-list">重試</button>'
+      + '<a class="back" href="/">返回清理報告</a></div></div>';
+  }
+
+  function renderHistory() {
+    const data = list.data;
+    renderNotice(data);
+    $('modeChip').textContent = data.degraded ? '降級模式' : '本機唯讀';
+    $('modeChip').className = 'badge ' + (data.degraded ? 'warning' : 'info');
+    $('summary').innerHTML = '共 <b>' + count(data.total) + '</b> 筆清理記錄 · 每頁 <b>50</b> 筆 · 第 <b>'
+      + data.page + ' / ' + (data.totalPages || 0) + '</b> 頁'
+      + (data.degraded ? ' · <b>歷史索引暫時不可用</b>' : '');
+    $('listMeta').textContent = data.runs.length ? '本頁 ' + count(data.runs.length) + ' 筆' : '本頁 0 筆';
+    if (!data.runs.length) {
+      $('listWrap').hidden = true;
+      $('historyRows').innerHTML = '';
+      $('pagination').hidden = true;
+      renderEmpty();
+      return;
+    }
+    $('listState').hidden = true;
+    $('listState').innerHTML = '';
+    $('listWrap').hidden = false;
+    $('historyRows').innerHTML = data.runs.map(runRowHTML).join('');
+    renderPagination();
+  }
+
+  function goPage(page) {
+    if (state.loading || !list.data) return;
+    const total = Math.max(1, list.data.totalPages);
+    const next = Math.max(1, Math.min(total, Math.floor(Number(page) || 1)));
+    if (next === state.page) return;
+    state.page = next;
+    loadHistory();
+    $('listTitle').scrollIntoView({block:'start', behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+  }
+
+  function renderDetailLoading() {
+    $('drawerTitle').textContent = '清理詳情';
+    $('drawerSubtitle').textContent = detail.runId || '';
+    $('drawerBody').setAttribute('aria-busy','true');
+    $('drawerBody').innerHTML = '<div class="state-box" role="status">'
+      + '<div class="loading-line"><span class="spin" aria-hidden="true"></span><span>正在讀取這次清理的詳情…</span></div>'
+      + '<div class="skeleton-stack" aria-hidden="true"><div class="skeleton-row"></div>'
+      + '<div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div></div></div>';
+  }
+
+  async function openDetails(runId) {
+    const id = text(runId);
+    if (!id) return;
+    const opening = $('detailDrawer').hidden;
+    if (opening) detail.returnFocus = document.activeElement;
+    const seq = ++detail.seq;
+    if (detail.controller) detail.controller.abort();
+    detail.controller = new AbortController();
+    detail.runId = id;
+    detail.data = null;
+    detail.itemPage = 1;
+    $('detailDrawer').hidden = false;
+    $('drawerMask').hidden = false;
+    document.body.classList.add('drawer-open');
+    renderDetailLoading();
+    $('closeDrawer').focus({preventScroll:true});
+
+    try {
+      const response = await fetch(apiURL('/api/history/' + encodeURIComponent(id)), {
+        ...requestOptions(), signal:detail.controller.signal
+      });
+      const payload = await readJSON(response);
+      if (seq !== detail.seq) return;
+      if (!response.ok) {
+        const error = new Error(text(payload && payload.error) || ('HTTP ' + response.status));
+        error.degraded = !!(payload && payload.degraded);
+        throw error;
+      }
+      if (!payload || !payload.run || typeof payload.run !== 'object') {
+        const error = new Error(text(payload && payload.error) || '詳情服務回傳的資料格式不正確。');
+        error.degraded = !!payload.degraded;
+        throw error;
+      }
+      if (payload.error && !payload.run) throw new Error(text(payload.error));
+      detail.data = payload;
+      renderDetail(true);
+    } catch (error) {
+      if (seq !== detail.seq || (error && error.name === 'AbortError')) return;
+      renderDetailError(friendlyError(error), !!(error && error.degraded));
+    }
+  }
+
+  function closeDetails() {
+    const closingRunId = detail.runId;
+    ++detail.seq;
+    if (detail.controller) detail.controller.abort();
+    detail.controller = null;
+    detail.runId = null;
+    detail.data = null;
+    $('detailDrawer').hidden = true;
+    $('drawerMask').hidden = true;
+    document.body.classList.remove('drawer-open');
+    $('drawerBody').setAttribute('aria-busy','false');
+    const fallback = closingRunId
+      ? [...document.querySelectorAll('#historyRows [data-open-run]')]
+        .find(node => node.getAttribute('data-open-run') === closingRunId)
+      : null;
+    const focusTarget = detail.returnFocus && detail.returnFocus.isConnected
+      && detail.returnFocus !== document.body
+      ? detail.returnFocus : (fallback || document.querySelector('.back'));
+    if (focusTarget) focusTarget.focus({preventScroll:true});
+    detail.returnFocus = null;
+  }
+
+  function fact(labelText, value, wide) {
+    return '<div class="fact' + (wide ? ' wide' : '') + '"><dt>' + esc(labelText) + '</dt><dd>'
+      + esc(value == null || value === '' ? '—' : value) + '</dd></div>';
+  }
+
+  function presence(value) {
+    if (value === true || value === 1 || value === '1') return '存在';
+    if (value === false || value === 0 || value === '0') return '不存在';
+    return '未知';
+  }
+
+  function yesNoUnknown(value) {
+    if (value === true || value === 1 || value === '1') return '是';
+    if (value === false || value === 0 || value === '0') return '否';
+    return '未知';
+  }
+
+  function errorText(value) {
+    if (value == null || value === '') return '';
+    if (typeof value !== 'string') {
+      try { return JSON.stringify(value, null, 2); } catch (_) { return String(value); }
+    }
+    try {
+      const parsed = JSON.parse(value);
+      return typeof parsed === 'string' ? parsed : JSON.stringify(parsed, null, 2);
+    } catch (_) { return value; }
+  }
+
+  function detailItemRowHTML(item) {
+    const errors = errorText(item.errors_json);
+    const drive = text(item.drive) || '盤符未知';
+    const tier = text(item.tier) || '未知';
+    const action = label(ACTION, item.action);
+    const tierClass = /^[ABC]$/.test(tier) ? ' ' + tier : ' neutral';
+    return '<tr><td><code class="item-path">' + esc(item.path || '路徑未記錄') + '</code>'
+      + '<div class="item-meta"><span class="badge info">' + esc(drive) + '</span>'
+      + '<span class="badge' + tierClass + '">' + esc(tier) + '</span>'
+      + '<span class="badge neutral">' + esc(action[0]) + '</span></div></td>'
+      + '<td><div class="byte-main">' + esc(formatBytes(item.bytes)) + '</div>'
+      + '<div class="byte-raw">' + esc(rawBytes(item.bytes)) + '</div></td>'
+      + '<td><div class="num">' + esc(presence(item.before)) + ' → ' + esc(presence(item.after)) + '</div>'
+      + '<div class="cell-sub">條件滿足：' + esc(yesNoUnknown(item.satisfied)) + '</div></td>'
+      + '<td class="num"><div>移除 ' + esc(count(item.removed)) + '</div><div>殘留 ' + esc(count(item.remaining)) + '</div></td>'
+      + '<td>' + (errors ? '<pre class="errors">' + esc(errors) + '</pre>' : '<span class="muted">—</span>') + '</td></tr>';
+  }
+
+  function renderItemPagination(total) {
+    if (total <= DETAIL_PAGE_SIZE) return '';
+    const pages = Math.ceil(total / DETAIL_PAGE_SIZE);
+    let buttons = '<button type="button" data-detail-page="' + (detail.itemPage - 1) + '"'
+      + (detail.itemPage === 1 ? ' disabled' : '') + '>上一頁</button>';
+    pageSequence(detail.itemPage, pages).forEach(p => {
+      if (p === '…') { buttons += '<span class="ellipsis">…</span>'; return; }
+      buttons += '<button type="button" data-detail-page="' + p + '"'
+        + (p === detail.itemPage ? ' aria-current="page"' : '') + '>' + p + '</button>';
+    });
+    buttons += '<button type="button" data-detail-page="' + (detail.itemPage + 1) + '"'
+      + (detail.itemPage === pages ? ' disabled' : '') + '>下一頁</button>';
+    return '<div class="detail-pagination"><span class="page-info">逐項每頁 50 筆 · 第 '
+      + detail.itemPage + ' / ' + pages + ' 頁</span><div class="page-buttons">' + buttons + '</div></div>';
+  }
+
+  function itemsHTML(items) {
+    if (!Array.isArray(items) || !items.length) return '<div class="inline-empty">這次執行沒有逐項記錄。</div>';
+    const pages = Math.ceil(items.length / DETAIL_PAGE_SIZE);
+    detail.itemPage = Math.max(1, Math.min(detail.itemPage, pages));
+    const start = (detail.itemPage - 1) * DETAIL_PAGE_SIZE;
+    const visible = items.slice(start, start + DETAIL_PAGE_SIZE);
+    return '<div class="table-wrap"><table class="detail-table"><caption class="sr-only">逐項清理結果</caption>'
+      + '<colgroup><col class="path-col"><col class="bytes-col"><col class="state-col"><col class="count-col"><col class="error-col"></colgroup>'
+      + '<thead><tr><th scope="col">原始路徑／動作</th><th scope="col">位元組</th><th scope="col">前後狀態</th>'
+      + '<th scope="col">移除／殘留</th><th scope="col">錯誤</th></tr></thead><tbody>'
+      + visible.map(detailItemRowHTML).join('') + '</tbody></table></div>' + renderItemPagination(items.length);
+  }
+
+  function artifactsHTML(artifacts) {
+    if (!Array.isArray(artifacts) || !artifacts.length) return '<div class="inline-empty">這次執行沒有附件記錄。</div>';
+    const problem = artifacts.some(a => a.exists === false || a.exists === 0 || a.exists === '0'
+      || text(a.integrity).toUpperCase() === 'MISSING' || text(a.integrity).toUpperCase() === 'CORRUPT');
+    return (problem ? '<div class="notice"><strong>部分稽核附件已缺失或完整性異常</strong>'
+      + '<p>以下狀態來自本次查詢，路徑僅供核對。</p></div>' : '')
+      + '<div class="table-wrap"><table class="artifact-table"><caption class="sr-only">稽核附件狀態</caption>'
+      + '<colgroup><col><col><col><col class="path-col"></colgroup><thead><tr>'
+      + '<th scope="col">類型</th><th scope="col">存在</th><th scope="col">完整性</th><th scope="col">原始路徑</th>'
+      + '</tr></thead><tbody>' + artifacts.map(a => '<tr><td>' + esc(label(ARTIFACT, a.type)[0]) + '</td>'
+      + '<td>' + esc(presence(a.exists)) + '</td><td>' + badge(INTEGRITY, a.integrity) + '</td>'
+      + '<td><code class="item-path">' + esc(a.path || '路徑未記錄') + '</code>'
+      + '<div class="cell-sub">' + esc(formatBytes(a.size_bytes)) + ' · ' + esc(rawBytes(a.size_bytes)) + '</div></td></tr>').join('')
+      + '</tbody></table></div>';
+  }
+
+  function childrenHTML(children) {
+    if (!Array.isArray(children) || !children.length) return '<div class="inline-empty">沒有關聯的子次執行。</div>';
+    return '<div class="child-list">' + children.map(child => {
+      if (typeof child === 'string') {
+        return '<div class="child-row"><div class="child-main"><code class="child-id">' + esc(child) + '</code></div>'
+          + '<button type="button" class="ghost" data-open-run="' + esc(child) + '">查看詳情</button></div>';
+      }
+      const id = text(child && child.run_id);
+      const when = text(child && child.started_at) || '時間未記錄';
+      const kind = label(KIND, child && child.kind)[0];
+      return '<div class="child-row"><div class="child-main"><code class="child-id">' + esc(id || '執行 ID 未記錄') + '</code>'
+        + '<div class="child-meta">' + esc(when) + ' · ' + esc(kind) + '</div></div><div>'
+        + badge(STATUS, child && child.status) + '</div>'
+        + '<button type="button" class="ghost" data-open-run="' + esc(id) + '"' + (id ? '' : ' disabled') + '>查看詳情</button></div>';
+    }).join('') + '</div>';
+  }
+
+  function renderDetail(resetScroll) {
+    const payload = detail.data;
+    if (!payload || !payload.run) return;
+    const run = payload.run;
+    const items = Array.isArray(payload.items) ? payload.items.filter(item => item && typeof item === 'object') : [];
+    const artifacts = Array.isArray(payload.artifacts) ? payload.artifacts.filter(item => item && typeof item === 'object') : [];
+    const children = Array.isArray(payload.children) ? payload.children : [];
+    const scope = Array.isArray(run.scope) ? run.scope.map(value => text(value)).join('、') : '—';
+    const paths = [
+      ['備份路徑',run.backup_path], ['清理清單路徑',run.manifest_path],
+      ['執行結果路徑',run.result_path], ['日誌路徑',run.log_path]
+    ].filter(entry => entry[1] != null && text(entry[1]) !== '');
+    const facts = fact('執行 ID', run.run_id, true)
+      + fact('類型', label(KIND, run.kind)[0]) + fact('狀態', label(STATUS, run.status)[0])
+      + fact('開始時間', run.started_at) + fact('結束時間', run.finished_at)
+      + fact('盤符範圍', scope, true)
+      + fact('要求項目', count(run.requested_count)) + fact('目標項目', count(run.target_count))
+      + fact('完全移除', count(run.fully_removed)) + fact('部分殘留', count(run.partial))
+      + fact('目標位元組', formatBytes(run.target_bytes) + ' · ' + rawBytes(run.target_bytes))
+      + fact('有效位元組', formatBytes(run.effective_bytes) + ' · ' + rawBytes(run.effective_bytes))
+      + fact('備份狀態', label(BACKUP, run.backup_status)[0], true);
+    const pathSection = paths.length ? '<section class="drawer-section"><div class="section-title"><h3>原始紀錄路徑</h3></div>'
+      + '<p class="section-note">以下為記錄中的原始本機路徑，僅供核對；網頁不會開啟或修改這些檔案。</p>'
+      + '<div class="path-list">' + paths.map(entry => '<div class="path-entry"><span class="path-label">'
+      + esc(entry[0]) + '</span><code class="raw-path">' + esc(entry[1]) + '</code></div>').join('') + '</div></section>'
+      : '<section class="drawer-section"><div class="section-title"><h3>原始紀錄路徑</h3></div>'
+      + '<div class="inline-empty">這次執行沒有記錄附件路徑。</div></section>';
+    const degraded = payload.degraded ? '<div class="notice"><strong>詳情處於降級模式</strong><p>'
+      + esc(payload.error || '歷史索引暫時不可用；可前往 data 目錄查看原始稽核檔案。') + '</p></div>' : '';
+
+    $('drawerTitle').textContent = '清理詳情';
+    $('drawerSubtitle').textContent = text(run.run_id) || '執行 ID 未記錄';
+    $('drawerBody').setAttribute('aria-busy','false');
+    $('drawerBody').innerHTML = degraded
+      + '<section class="drawer-section"><div class="section-title"><h3>執行摘要</h3><span>記錄原值</span></div>'
+      + '<dl class="facts">' + facts + '</dl></section>' + pathSection
+      + '<section class="drawer-section" id="detailItemsSection"><div class="section-title"><h3>逐項結果</h3>'
+      + '<span>共 ' + count(items.length) + ' 項</span></div>' + itemsHTML(items) + '</section>'
+      + '<section class="drawer-section"><div class="section-title"><h3>稽核附件</h3>'
+      + '<span>共 ' + count(artifacts.length) + ' 個</span></div>' + artifactsHTML(artifacts) + '</section>'
+      + '<section class="drawer-section"><div class="section-title"><h3>子次執行</h3>'
+      + '<span>共 ' + count(children.length) + ' 次</span></div>' + childrenHTML(children) + '</section>';
+    if (resetScroll) $('drawerBody').scrollTop = 0;
+  }
+
+  function renderDetailError(message, degraded) {
+    $('drawerBody').setAttribute('aria-busy','false');
+    $('drawerBody').innerHTML = '<div class="state-box" role="alert"><h3>無法讀取這次清理的詳情</h3>'
+      + '<p>' + esc(message) + '</p>'
+      + (degraded ? '<p>歷史索引暫時不可用。可前往 <code>cdisk-guard/data/</code> 查看原始 JSON 與日誌。</p>' : '')
+      + '<div class="state-actions"><button type="button" class="primary" data-action="retry-detail">重試</button>'
+      + '<button type="button" class="ghost" data-action="close-detail">返回記錄列表</button></div></div>';
+  }
+
+  function goDetailPage(page) {
+    if (!detail.data || !Array.isArray(detail.data.items)) return;
+    const pages = Math.ceil(detail.data.items.length / DETAIL_PAGE_SIZE);
+    const next = Math.max(1, Math.min(pages, Math.floor(Number(page) || 1)));
+    if (next === detail.itemPage) return;
+    detail.itemPage = next;
+    renderDetail(false);
+    const section = $('detailItemsSection');
+    if (section) section.scrollIntoView({block:'start', behavior:'auto'});
+  }
+
+  document.addEventListener('click', event => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    const runButton = target.closest('[data-open-run]');
+    if (runButton && !runButton.disabled) { openDetails(runButton.getAttribute('data-open-run')); return; }
+    const pageButton = target.closest('[data-page]');
+    if (pageButton && !pageButton.disabled) { goPage(pageButton.getAttribute('data-page')); return; }
+    const detailPage = target.closest('[data-detail-page]');
+    if (detailPage && !detailPage.disabled) { goDetailPage(detailPage.getAttribute('data-detail-page')); return; }
+    const action = target.closest('[data-action]');
+    if (!action) return;
+    if (action.getAttribute('data-action') === 'retry-list') loadHistory();
+    if (action.getAttribute('data-action') === 'clear-filters') { resetForm(); applyFilters(); }
+    if (action.getAttribute('data-action') === 'retry-detail' && detail.runId) openDetails(detail.runId);
+    if (action.getAttribute('data-action') === 'close-detail') closeDetails();
+  });
+
+  $('filterForm').addEventListener('submit', event => { event.preventDefault(); applyFilters(); });
+  $('drive').addEventListener('change', applyFilters);
+  $('status').addEventListener('change', applyFilters);
+  $('backupStatus').addEventListener('change', applyFilters);
+  $('resetFilters').addEventListener('click', () => { resetForm(); applyFilters(); });
+  $('reload').addEventListener('click', () => { if (readForm()) loadHistory(); });
+  let keywordTimer = null;
+  $('keyword').addEventListener('input', () => {
+    window.clearTimeout(keywordTimer);
+    if ($('keyword').value.trim().length > 128) {
+      setFilterError('搜尋關鍵詞不能超過 128 個字元。');
+      return;
+    }
+    keywordTimer = window.setTimeout(applyFilters, 300);
+  });
+  $('keyword').addEventListener('search', () => { window.clearTimeout(keywordTimer); applyFilters(); });
+  $('closeDrawer').addEventListener('click', closeDetails);
+  $('drawerMask').addEventListener('click', closeDetails);
+
+  document.addEventListener('keydown', event => {
+    if ($('detailDrawer').hidden) return;
+    if (event.key === 'Escape') { event.preventDefault(); closeDetails(); return; }
+    if (event.key !== 'Tab') return;
+    const focusable = [...$('detailDrawer').querySelectorAll('a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])')]
+      .filter(node => node.getClientRects().length > 0);
+    if (!focusable.length) { event.preventDefault(); $('detailDrawer').focus(); return; }
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
+
+  loadHistory();
+})();
+</script>
+</body>
+</html>
