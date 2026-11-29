@@ -48,6 +48,48 @@
       "empty_recycle_bin": ["$recycle.bin"]
     }
   },
+  "pet": {
+    "dnd": {
+      "enabled": true,
+      "fullscreen": true,
+      "games": true,
+      "schedule": false,
+      "start": "22:00",
+      "end": "08:00",
+      "check_interval_sec": 5,
+      "game_processes": [
+        "steam.exe",
+        "steamwebhelper.exe",
+        "epicgameslauncher.exe",
+        "battle.net.exe",
+        "riotclientservices.exe",
+        "riotclientux.exe",
+        "leagueclient.exe",
+        "league of legends.exe",
+        "valorant-win64-shipping.exe",
+        "gta5.exe",
+        "gtav.exe",
+        "minecraft.exe",
+        "minecraftlauncher.exe",
+        "ubisoftconnect.exe",
+        "upc.exe",
+        "origin.exe",
+        "eadesktop.exe",
+        "galaxyclient.exe",
+        "robloxplayerbeta.exe",
+        "cs2.exe",
+        "csgo.exe",
+        "dota2.exe",
+        "overwatch.exe",
+        "fortniteclient-win64-shipping.exe",
+        "rocketleague.exe",
+        "genshinimpact.exe",
+        "starrail.exe",
+        "wuwa.exe",
+        "zenlesszonezero.exe"
+      ]
+    }
+  },
   "server": {
     "host": "127.0.0.1",
     "port": 0,

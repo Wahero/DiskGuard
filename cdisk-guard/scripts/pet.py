@@ -53,6 +53,7 @@ import cdiskctl as C  # noqa: E402
 import dg_common as COM  # noqa: E402
 import pet_sfx  # noqa: E402
 import pet_icon  # noqa: E402
+import pet_dnd as DND  # noqa: E402
 try:                                   # 新造型（軟體渲染）；失敗則回退舊 GDI 小碟
     import pet_art  # noqa: E402
 except Exception:                      # pragma: no cover
@@ -417,6 +418,8 @@ PET_DEFAULTS = {
     'art': 'robot',
     # 待機隨機眨眼（平均 10 s 一次，偶爾連眨兩下）
     'idle_blink': True,
+    # 智能免打擾：全屏、遊戲與定時時段
+    'dnd': DND.normalize_config(),
 }
 FONT_SCALES = (1.0, 1.15, 1.3)
 FONT_SCALE_NAMES = {1.0: '標準', 1.15: '大', 1.3: '特大'}
@@ -462,6 +465,51 @@ def _choose_panel_position(pet_rect, panel_w, panel_h, bounds,
     return fallback[1]
 
 
+USAGE_SYSTEM_NAMES = {
+    'windows', 'program files', 'program files (x86)', 'programdata',
+    'recovery', 'system volume information', '$winreagent', 'perflogs',
+    'boot', 'intel', 'drivers', 'config.msi', 'inetpub', 'windows.old',
+    '$windows~bt', '$windows~ws',
+}
+USAGE_APP_NAMES = {
+    'games', 'steamlibrary', 'steam', 'epic games', 'riot games',
+    'battle.net', 'ubisoft', 'ea games', 'electronic arts', 'xboxgames',
+}
+
+
+def usage_breakdown(scan):
+    """從既有 scan 的頂層聚合產生系統／應用／使用者／其他占比，不重新掃描。"""
+    if not scan:
+        return []
+    totals = {'系統': 0, '應用': 0, '使用者': 0, '其他': 0}
+    for row in (scan.get('agg') or {}).get('root') or []:
+        key = row.get('key') or []
+        if len(key) < 2:
+            continue
+        name = str(key[1])
+        try:
+            nbytes = int(row.get('bytes'))
+        except (TypeError, ValueError):
+            try:
+                nbytes = int(round(float(row.get('mb') or 0) * C.MB))
+            except (TypeError, ValueError):
+                continue
+        low = name.lower()
+        if low == 'users':
+            group = '使用者'
+        elif low in USAGE_SYSTEM_NAMES:
+            group = '系統'
+        elif low in USAGE_APP_NAMES or any(x in low for x in ('games', 'steam', 'epic', 'riot')):
+            group = '應用'
+        else:
+            group = '其他'
+        totals[group] += max(0, nbytes)
+    colors = {'系統': BGR(88, 166, 255), '應用': BGR(188, 140, 255),
+              '使用者': BGR(63, 185, 80), '其他': BGR(139, 148, 158)}
+    return [(name, totals[name], colors[name]) for name in
+            ('系統', '應用', '使用者', '其他') if totals[name] > 0]
+
+
 def load_pet_config(cfg):
     """讀可選 config.json['pet'] 並校驗；非法值拋 ValueError（F13 快速失敗）。
 
@@ -474,6 +522,7 @@ def load_pet_config(cfg):
         raise ValueError('pet section must be an object')
     out = dict(PET_DEFAULTS)
     out.update(raw)
+    out['dnd'] = DND.normalize_config(out.get('dnd'))
     for k in ('size', 'usage_timeout_sec', 'alert_anim_sec', 'alert_fps',
               'heartbeat_sec', 'check_interval_sec', 'serve_idle_close_sec'):
         v = out[k]
@@ -787,6 +836,21 @@ class PetApp:
         except (TypeError, ValueError):
             fs = 1.15
         self.font_scale = min(1.3, max(1.0, fs))
+        # 免打擾設定以 config 為底，state 保存使用者從選單做的開關覆寫。
+        try:
+            saved_dnd = self.pet_state.get('dnd') or {}
+            if not isinstance(saved_dnd, dict):
+                saved_dnd = {}
+            # 選單只覆寫開關；時段、遊戲名單與頻率一律以 config.json 為準。
+            overrides = {k: saved_dnd[k] for k in
+                         ('enabled', 'fullscreen', 'games', 'schedule')
+                         if k in saved_dnd}
+            self.dnd = DND.normalize_config({**pcfg['dnd'], **overrides})
+        except (TypeError, ValueError):
+            self.dnd = DND.normalize_config(pcfg['dnd'])
+        self.dnd_active = False
+        self.dnd_reason = 'none'
+        self.dnd_seq = 0
         # 1:1 清晰繪製：程序已 DPI-aware，視窗與字型全部用「物理像素」。
         # 104 設計像素 × 1.25 = 130 物理像素；視覺大小另由 BASE_SCALE 縮放。
         self.dpi = dpi_scale()
@@ -894,6 +958,7 @@ class PetApp:
                 'last_scan_ts': self.last_scan_ts,
                 'auto_open_page_after_scan': self.auto_open,
                 'serve_idle_close_sec': self.idle_close,
+                'dnd': dict(self.dnd),
             })
             st = C.read_state(self.cfg) or {}   # 合併背景掃描寫入的欄位，避免互相覆蓋
             st['pet'] = self.pet_state
@@ -920,6 +985,33 @@ class PetApp:
                 fn(*args, **kwargs)
             except Exception as ex:
                 C.log(self.cfg, 'pet UI action error: %s' % ex)
+
+    def _apply_dnd(self, active, reason, seq=None):
+        """把免打擾狀態應用到 UI；只由 UI 執行緒呼叫。"""
+        if seq is not None and seq < self.dnd_seq:
+            return                      # 丟棄選單操作前已排隊的舊狀態
+        if seq is not None:
+            self.dnd_seq = max(self.dnd_seq, seq)
+        changed = (bool(active), reason) != (self.dnd_active, self.dnd_reason)
+        self.dnd_active = bool(active)
+        self.dnd_reason = reason or 'none'
+        now = time.time()
+        if self.dnd_active:
+            self.hover_reset(repaint=False)
+            self.blink_disarm()
+            self.hide_bubble()
+            if self.anim and not self.anim.get('paused_at'):
+                self.anim['paused_at'] = now
+        else:
+            if self.anim and self.anim.get('paused_at'):
+                self.anim['t0'] += now - float(self.anim['paused_at'])
+                self.anim['paused_at'] = None
+            self.blink_arm(random.uniform(2.5, 5.0))
+        if changed:
+            C.log(self.cfg, 'pet dnd %s reason=%s' %
+                  ('active' if self.dnd_active else 'off', self.dnd_reason))
+            event(self.cfg, 'dnd', active=self.dnd_active, reason=self.dnd_reason)
+            self.tray(tip=self.tip_text())
 
     def _idle_pos(self):
         sw = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
@@ -971,9 +1063,10 @@ class PetApp:
             d, dv = (disk, drive) if disk is not None else C.worst_monitor(self.cfg)
         except Exception:
             d, dv = C.disk_info(self.cfg['drive']), self.cfg['drive']
+        mode = ('免打擾' if self.dnd_active else
+                '暫停' if time.time() < self.paused_until else '守護中')
         return ('DiskGuard · %s %.2f%% 可用 · 桌寵%s' %
-                (C.drive_key(dv), d['free_pct'],
-                 '暫停' if time.time() < self.paused_until else '守護中'))
+                (C.drive_key(dv), d['free_pct'], mode))
 
     def tray_icon(self, alert=False):
         # 與桌寵主角「小碟」同造型的專屬 ICO；缺失時才降級回系統圖示
@@ -1155,7 +1248,7 @@ class PetApp:
             n = len(C.monitor_drives(self.cfg))
         except Exception:
             n = 1
-        return self._fs(340), self._fs(264) + self._fs(22) * max(0, n - 4)
+        return self._fs(340), self._fs(316) + self._fs(22) * max(0, n - 4)
 
     def _tray_left_anchor(self):
         r = RECT()
@@ -1192,6 +1285,8 @@ class PetApp:
                                       gap=self._px(12), preferred=anchor)
         self.usage_win.move(x, y)
         d = C.disk_info(self.cfg['drive'])
+        scan = C.load_scan(self.cfg)
+        breakdown = usage_breakdown(scan)
         scanp = C.scan_path(self.cfg)
         try:
             scan_t = datetime.datetime.fromtimestamp(
@@ -1259,13 +1354,41 @@ class PetApp:
                 _text(hdc, S(18), y, k, F(14), BGR(152, 168, 190))
                 _text(hdc, S(132), y, v, F(14), color)
                 y += S(22)
-            _text(hdc, S(18), H - S(18), '左鍵關閉 · 唯讀面板', F(11), BGR(120, 138, 160))
+            # 輕量空間分類：只讀上次 scan 的頂層聚合，不重新遍歷磁碟。
+            chart_y = H - S(82)
+            _text(hdc, S(18), chart_y, '空間分類（依上次分析）', F(12),
+                  BGR(176, 190, 208), True)
+            bx, by, bw, bh = S(18), H - S(62), S(304), S(12)
             _brush(hdc, BGR(48, 58, 74),
-                   lambda: gdi32.Rectangle(hdc, S(18), H - S(28), S(322), H - S(22)))
-            used = max(0.0, min(1.0, 1.0 - d['free_pct'] / 100.0))
-            _brush(hdc, BGR(255, 128, 128) if low else BGR(126, 142, 246),
-                   lambda: gdi32.Rectangle(hdc, S(18), H - S(28),
-                                           S(18) + int(S(304) * used), H - S(22)))
+                   lambda: gdi32.Rectangle(hdc, bx, by, bx + bw, by + bh))
+            if breakdown:
+                total = sum(x[1] for x in breakdown)
+                cursor = bx
+                for _label, nbytes, color in breakdown:
+                    seg = max(1, int(bw * nbytes / total)) if total else 0
+                    if cursor + seg > bx + bw:
+                        seg = bx + bw - cursor
+                    if seg > 0:
+                        _brush(hdc, color, lambda r=cursor, w=seg:
+                               gdi32.Rectangle(hdc, r, by, r + w, by + bh))
+                        cursor += seg
+                lx = S(18)
+                for label, nbytes, color in breakdown:
+                    _brush(hdc, color, lambda x=lx, y=H - S(42):
+                           gdi32.Rectangle(hdc, x, y + S(3), x + S(8), y + S(11)))
+                    pct = nbytes / total * 100 if total else 0
+                    _text(hdc, lx + S(12), H - S(42), '%s %.0f%%' % (label, pct),
+                          F(10), BGR(176, 190, 208))
+                    lx += S(78)
+            else:
+                used = max(0.0, min(1.0, 1.0 - d['free_pct'] / 100.0))
+                _brush(hdc, BGR(255, 128, 128) if low else BGR(126, 142, 246),
+                       lambda: gdi32.Rectangle(hdc, bx, by,
+                                               bx + int(bw * used), by + bh))
+                _text(hdc, S(18), H - S(42), '尚無分類資料，請先執行一次磁碟分析',
+                      F(10), BGR(139, 148, 158))
+            _text(hdc, S(18), H - S(16), '左鍵關閉 · 唯讀面板', F(11),
+                  BGR(120, 138, 160))
 
         self.usage_win.paint(draw)
         self.usage_win.show(True)
@@ -1301,17 +1424,24 @@ class PetApp:
                (1007, '音效'),
                (1006, '隱藏桌寵'),
                (1005, '暫停守護 1 小時'),
-               (1011, '清理歷史'),
+               (2002, '智能免打擾'),
+                (1011, '清理歷史'),
                 (1003, '查看日誌')],
         2001: [(3001, '標準'),
                (3002, '大'),
                (3003, '特大')],
+        2002: [(4001, '自動免打擾'),
+               (4002, '全屏應用暫停'),
+               (4003, '遊戲模式'),
+               (4004, '定時免打擾'),
+               (4005, '設定時段與遊戲名單')],
     }
     FONT_CHOICE = {3001: 1.0, 3002: 1.15, 3003: 1.3}
     # 圖示字形（Segoe UI Symbol，與參考範例的「圖示＋文字」排列一致）
     MENU_ICON = {
         1001: '◉', 1002: '⟳', 1003: '☰', 2000: '⚙', 1008: '⏻',
         2001: 'A', 1007: '♪', 1006: '◑', 1005: '⏸', 1011: '◷',
+        2002: '☾', 4001: '☾', 4002: '▣', 4003: '♞', 4004: '◷', 4005: '⚙',
     }
     MENU_RADIUS = 10
     MENU_ICON_FONT = 'Segoe UI Symbol'
@@ -1340,13 +1470,24 @@ class PetApp:
         """✓ 一律代表「已開啟／已選用」，不再用 ✓ 表示「關閉」。"""
         if cid == 1007:
             return bool(self.sound)
+        dnd_keys = {4001: 'enabled', 4002: 'fullscreen',
+                    4003: 'games', 4004: 'schedule'}
+        if cid in dnd_keys:
+            return bool(self.dnd.get(dnd_keys[cid]))
         v = self.FONT_CHOICE.get(cid)
         return v is not None and abs(self.font_scale - v) < 1e-6
 
     def _menu_value(self, cid):
-        """子選單父列右側顯示的目前值（字體大小 → 標準／大／特大）。"""
+        """子選單父列右側顯示目前設定。"""
         if cid == 2001:
             return FONT_SCALE_NAMES.get(round(self.font_scale, 2), '大')
+        if cid == 2002:
+            if not self.dnd.get('enabled'):
+                return '關閉'
+            return {'fullscreen': '全屏', 'game': '遊戲',
+                    'schedule': '定時'}.get(self.dnd_reason, '待命')
+        if cid == 4004:
+            return '%s–%s' % (self.dnd.get('start'), self.dnd.get('end'))
         return ''
 
     def _menu_source(self, cid=None):
@@ -1910,6 +2051,21 @@ class PetApp:
             event(self.cfg, 'menu_font_scale', scale=self.font_scale)
         elif cid == 2001:
             pass          # 子選單父列：只負責展開，不做事
+        elif cid in (4001, 4002, 4003, 4004):
+            key = {4001: 'enabled', 4002: 'fullscreen',
+                   4003: 'games', 4004: 'schedule'}[cid]
+            self.dnd[key] = not bool(self.dnd.get(key))
+            self.p['dnd'] = dict(self.dnd)
+            self.save_state()
+            self.dnd_seq += 1
+            active, reason = DND.evaluate(self.dnd)
+            self._apply_dnd(active, reason, self.dnd_seq)
+            C.log(self.cfg, 'pet menu: dnd %s=%s' % (key, self.dnd[key]))
+            event(self.cfg, 'menu_dnd', key=key, enabled=self.dnd[key])
+        elif cid == 4005:
+            cfg_path = self.config_path or C.DEFAULT_CONFIG
+            shell32.ShellExecuteW(0, 'open', 'notepad.exe', cfg_path, None, 1)
+            event(self.cfg, 'menu_dnd_config')
         elif cid == 1011:
             self.sfx('page_open')
             self.request_page('history')
@@ -1979,7 +2135,7 @@ class PetApp:
             pass
 
     def hover_enter(self):
-        if self.hover or self.anim or self.drag or not self.pet_win:
+        if self.dnd_active or self.hover or self.anim or self.drag or not self.pet_win:
             return
         if not self.use_new_art:
             return
@@ -2012,6 +2168,9 @@ class PetApp:
             self.repaint_pet()
 
     def hover_tick(self):
+        if self.dnd_active:
+            user32.KillTimer(self.hwnd, WM_TIMER_HOVER)
+            return
         if not self.pet_win or not self.use_new_art:
             user32.KillTimer(self.hwnd, WM_TIMER_HOVER)
             return
@@ -2158,7 +2317,7 @@ class PetApp:
             self._last_paint_key = key
 
     def on_alert(self):
-        if time.time() < self.paused_until:
+        if self.dnd_active or time.time() < self.paused_until:
             return
         cd = float(self.cfg['alert'].get('cooldown_sec', 21600))
         if time.time() - self.last_alert < cd:
@@ -2216,6 +2375,13 @@ class PetApp:
         a = self.anim
         if not a:
             return
+        if self.dnd_active:
+            if not a.get('paused_at'):
+                a['paused_at'] = time.time()
+            return
+        if a.get('paused_at'):
+            a['t0'] += time.time() - float(a['paused_at'])
+            a['paused_at'] = None
         e = (time.time() - a['t0']) / a['dur']
         if e >= 1.0:
             user32.KillTimer(self.hwnd, WM_TIMER_ANIM)
@@ -2258,7 +2424,9 @@ class PetApp:
         return W, H, x, y
 
     def show_bubble(self, text, frac=None, sub='', hold=3.0):
-        """在桌寵旁邊顯示一個小氣泡（清理進度／執行結果）。"""
+        """在桌寵旁邊顯示一個小氣泡；免打擾時不彈出。"""
+        if self.dnd_active:
+            return
         try:
             W, H, x, y = self._bubble_geometry()
             if self.bubble_win and (self.bubble_win.w != W or self.bubble_win.h != H):
@@ -2588,6 +2756,7 @@ class PetApp:
 
     def worker(self):
         next_check = 0.0
+        next_dnd = 0.0
         config_path = self.config_path or C.DEFAULT_CONFIG
         while not self.stop_evt.wait(1.0):
             now = time.time()
@@ -2605,9 +2774,28 @@ class PetApp:
                     else:
                         self.cfg, self.p = cfg, pcfg
                         self.idle_close = int(pcfg.get('serve_idle_close_sec', 600))
+                        try:
+                            saved_dnd = self.pet_state.get('dnd') or {}
+                            if not isinstance(saved_dnd, dict):
+                                saved_dnd = {}
+                            overrides = {k: saved_dnd[k] for k in
+                                         ('enabled', 'fullscreen', 'games', 'schedule')
+                                         if k in saved_dnd}
+                            self.dnd = DND.normalize_config({**pcfg['dnd'], **overrides})
+                        except (TypeError, ValueError):
+                            self.dnd = DND.normalize_config(pcfg['dnd'])
+                        self.dnd_seq += 1
                         self._config_sig = sig
                         self._config_error_sig = None
                 cfg = self.cfg
+                if now >= next_dnd:
+                    seq = self.dnd_seq
+                    try:
+                        active, reason = DND.evaluate(self.dnd)
+                    except Exception:
+                        active, reason = False, 'none'
+                    self._ui_post(self._apply_dnd, active, reason, seq)
+                    next_dnd = now + max(1.0, float(self.dnd.get('check_interval_sec', 5)))
                 if self.page_req.is_set():
                     self.page_req.clear()
                     self._ui_post(self._serve_open, cfg, self.page_reason)
@@ -2627,7 +2815,7 @@ class PetApp:
                               (dv, di['free_pct'], di['free_gb']))
                         if di['free_pct'] < cfg['alert']['threshold_pct']:
                             lows.append((di['free_pct'], dv))
-                    if lows and now >= self.paused_until:
+                    if lows and now >= self.paused_until and not self.dnd_active:
                         lows.sort()
                         self.alert_drive = lows[0][1]
                         user32.PostMessageW(self.hwnd, WM_ALERT, 0, 0)
@@ -2921,6 +3109,18 @@ def cmd_selftest(cfg):
     ok.append(('panel avoids pet',
                left_pos[0] >= 136 and right_pos[0] + 391 <= 1784,
                'left-cat->right panel; right-cat->left panel'))
+    demo_scan = {'agg': {'root': [
+        {'key': ['root', 'Windows'], 'bytes': 100},
+        {'key': ['root', 'Games'], 'bytes': 50},
+        {'key': ['root', 'Users'], 'bytes': 200},
+        {'key': ['root', 'Temp'], 'bytes': 25},
+    ]}}
+    demo_parts = usage_breakdown(demo_scan)
+    ok.append(('usage breakdown',
+               [x[0] for x in demo_parts] == ['系統', '應用', '使用者', '其他']
+               and sum(x[1] for x in demo_parts) == 375
+               and usage_breakdown(None) == [],
+               'system/app/user/other from scan cache'))
     font_app = object.__new__(PetApp)
     font_app.font_scale, font_app.dpi = 1.15, 1.0
     ok.append(('panel font +2px',
@@ -2936,6 +3136,11 @@ def cmd_selftest(cfg):
                'http://127.0.0.1:1/history'
                and any(c == 1011 for c, _l in PetApp.SUBMENU.get(2000, [])),
                'menu -> /history'))
+    ok.append(('dnd config and menu',
+               p['dnd']['enabled'] and p['dnd']['fullscreen'] and p['dnd']['games']
+               and 2002 in PetApp.SUBMENU
+               and {c for c, _l in PetApp.SUBMENU[2002]} >= {4001, 4002, 4003, 4004},
+               'fullscreen/game/schedule controls'))
     ok.append(('B5/B6 progress API', all(hasattr(C, k) for k in
                                          ('read_progress', 'read_last_delete',
                                           'progress_running', 'progress_path',
