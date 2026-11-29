@@ -693,78 +693,147 @@ document.getElementById('btn-rescan').onclick = ()=>{ if(API) openPicker(); };
 document.getElementById('btn-history').onclick = ()=>{ if(API) location.href='/history'; };
 
 /* ---------------- 刪除 ---------------- */
-document.getElementById('btn-delete').onclick = ()=>{
-  const sel = DATA.filter(x=>state.picked.has(x.id));
-  if(!sel.length || !API) return;
-  const gross = sumMB(sel), eff = effMB(sel);
-  const by = {};
-  sel.forEach(x=>{ (by[x.letter] = by[x.letter] || []).push(x); });
-  const letters = Object.keys(by).sort();
-  let h = '<div class="dangerbox"><b>⚠️ 此操作非常危險，可能導致不可逆的數據丟失！</b><br>'
-    + '以下 <b>'+sel.length+'</b> 項、帳面 <b>'+fmt(gross)+'</b>（扣除父子重疊後約 <b>'+fmt(eff)
-    + '</b>）將被<b>直接刪除，不經回收站</b>。請逐項核對完整路徑。</div>';
-  if(letters.length > 1){
-    h += '<div class="warnbox">這次跨 <b>'+letters.length+'</b> 顆磁碟（'+letters.join('、')+'）：會<b>逐碟</b>執行，'
-       + '每顆碟各有自己的 manifest、備份與紀錄；合計結果另存一份。</div>';
+const RISK = {LOW:['低風險','success'], MEDIUM:['中風險','warning'], HIGH:['高風險','danger'], NONE:['無有效目標','neutral']};
+const BACKUP_LABEL = {NOT_REQUESTED:'未建立備份', COMPLETE:'已建立備份', SKIPPED_SPACE:'空間不足略過', FAILED:'備份失敗', MISSING:'備份缺失', CORRUPT:'備份損毀', UNKNOWN:'狀態未知'};
+const fmtBytes = b => b==null ? '—' : (b >= 1024*1024*1024
+  ? (b/1024/1024/1024).toFixed(2)+' GiB'
+  : b >= 1024*1024 ? (b/1024/1024).toFixed(1)+' MiB' : (b/1024).toFixed(1)+' KiB');
+
+async function executeDelete(sel, backupEnabled, phrase){
+  const mb = document.getElementById('mb'), mfoot = document.getElementById('mf');
+  mb.innerHTML = '<div class="okbox"><b>刪除執行中</b>，請勿關閉本頁。進度每 0.7 秒更新一次。</div>'
+    + '<div class="bar"><i id="pg-bar" style="width:0%"></i></div>'
+    + '<div style="color:var(--tx2);font-size:12.5px;margin-top:6px" id="pg-txt">準備中…</div>'
+    + '<div style="color:var(--tx3);font-size:11.5px;word-break:break-all" id="pg-cur"></div>';
+  mfoot.innerHTML = '';
+  let stopped = false;
+  const poll = async ()=>{
+    if(stopped) return;
+    try{
+      const pr = await fetch('/api/progress',{cache:'no-store'});
+      const pj = await pr.json();
+      const p = pj.progress || {};
+      const done = p.done||0, total = p.total||0;
+      const pct = total ? Math.round(done*100/total) : 0;
+      const bar = document.getElementById('pg-bar');
+      if(bar) bar.style.width = pct+'%';
+      const t = document.getElementById('pg-txt');
+      const where = p.drive && p.drive_count>1
+        ? '（'+(p.drive_index||1)+'/'+(p.drive_count||1)+' 碟：'+p.drive+':）' : '';
+      if(t) t.innerHTML = '<b>'+done+' / '+(total||'?')+'</b>（'+pct+'%）'+where
+        + '｜已移除 '+(p.removed||0)+' 項、殘留 '+(p.remaining||0)+' 項'
+        + (pj.running ? '' : '｜<b>收尾中…</b>');
+      const c = document.getElementById('pg-cur');
+      if(c) c.textContent = p.current ? ('目前：'+p.current) : '';
+    }catch(e){}
+    setTimeout(poll, 700);
+  };
+  poll();
+  try{
+    const r = await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({token:TOKEN, confirm:true, backup_enabled:!!backupEnabled,
+        confirmation_phrase:phrase, paths:sel.map(x=>x.path)})});
+    const j = await r.json();
+    stopped = true;
+    showResult(j);
+  }catch(e){
+    stopped = true;
+    const mf2 = showModal('執行失敗', '<div class="dangerbox">'+esc(e)+'</div>',
+      '<button id="m-cancel2" class="ghost">關閉</button>');
+    mf2.querySelector('#m-cancel2').onclick = closeModal;
   }
-  h += '<div class="warnbox">刪除前會自動建立 manifest 與 &lt;'+esc(META.backup_limit_mb||100)
-     + ' MB 小項 ZIP 備份；備份不完整會阻止刪除；使用中／被鎖定的檔案會如實回報殘留。</div>';
+}
+
+function renderDeletePreview(p, sel){
+  const risk = RISK[p.risk_level] || RISK.NONE;
+  const bp = p.backup_plan || {};
+  const targets = Array.isArray(p.targets) ? p.targets : [];
+  const by = {};
+  targets.forEach(x=>{ (by[x.letter] = by[x.letter] || []).push(x); });
+  const letters = Object.keys(by).sort();
+  const phrase = p.risk_level === 'HIGH' ? '确认删除' : p.risk_level === 'MEDIUM' ? '确认清理' : '';
+  let backupChecked = !!bp.default_enabled && !!bp.can_enable;
+  let h = '<div class="dangerbox"><b>⚠️ 此操作非常危險，可能導致不可逆的數據丟失！</b><br>'
+    + '後端已重新驗證本次範圍。最終執行前仍會再檢查目標是否過期、存在或變成連結。</div>';
+  h += '<div class="result"><b>風險等級：<span class="badge '+risk[1]+'">'+esc(risk[0])
+    + '</span></b><ul>'+ (p.risk_reasons||[]).map(x=>'<li>'+esc(x)+'</li>').join('') +'</ul>'
+    + '<div>有效目標 <b>'+esc(p.target_count)+'</b> 項 · 原始 '+esc(fmtBytes(p.target_bytes))
+    + ' · 扣除重疊後 '+esc(fmtBytes(p.effective_bytes))+'</div></div>';
+  if((p.rejected||[]).length){
+    h += '<div class="warnbox"><b>以下 '+p.rejected.length+' 項已被剔除</b><ul>'
+      + p.rejected.slice(0,40).map(r=>'<li><code>'+esc(r.path)+'</code> — '+esc(r.reason)+'</li>').join('')
+      + '</ul>'+(p.rejected.length>40?'<div>…另有 '+(p.rejected.length-40)+' 項</div>':'')+'</div>';
+  }
+  if(letters.length > 1){
+    h += '<div class="warnbox">這次跨 <b>'+letters.length+'</b> 顆磁碟，會逐碟建立 manifest、執行與紀錄。</div>';
+  }
+  h += '<div class="warnbox"><label><input id="backup-toggle" type="checkbox" '
+    + (backupChecked?'checked':'') + (bp.eligible_count?'':'disabled') + '> '
+    + '為本次小項建立本機 ZIP 副本（預設關閉）</label>'
+    + '<div id="backup-note" style="margin-top:5px">'
+    + (bp.eligible_count
+      ? '符合條件 '+bp.eligible_count+' 項 · 預計 '+fmtBytes(bp.estimated_bytes)
+        + ' · 需要可用空間 '+fmtBytes(bp.required_free_bytes)
+      : esc(bp.reason||'沒有符合備份條件的小項')) + '</div></div>';
+  if(phrase){
+    h += '<div class="warnbox"><b>二次確認</b><div style="margin-top:5px">請輸入「'
+      + esc(phrase)+'」：<input id="confirm-phrase" autocomplete="off" maxlength="16" '
+      + 'placeholder="'+esc(phrase)+'" style="margin-left:6px"></div></div>';
+  }
   letters.forEach(L=>{
     const items = by[L];
-    h += '<div class="result"><b>'+esc(L)+':</b> '+items.length+' 項，帳面 '+fmt(sumMB(items))
-      + '<ul>'+items.map(x=>'<li><span class="tier t'+x.tier+'">'+esc(x.tier)+'</span> '
-      + '<code>'+esc(x.path)+'</code> — '+fmt(x.mb)
-      + (x.nested_in?'（若同批父項也選取，後端會剔除本子項）':'')+'</li>').join('')+'</ul></div>';
+    h += '<div class="result"><b>'+esc(L)+':</b> '+items.length+' 項，有效 '+fmt(sumMB(items))
+      + '<ul>'+items.slice(0,200).map(x=>'<li><span class="tier t'+esc(x.tier)+'">'+esc(x.tier)+'</span> '
+      + '<code>'+esc(x.path)+'</code> — '+fmt(x.mb)+'</li>').join('')+'</ul></div>'
+      + (items.length>200?'<div class="sm">…另有 '+(items.length-200)+' 項未展開</div>':'');
   });
-  const mf = showModal('⚠️ 執行刪除確認', h,
+  const mf = showModal('刪除前風險預覽', h,
     '<button id="m-cancel" class="ghost">取消</button>'
-    + '<button id="m-go" class="primary">我已瞭解，確認執行刪除</button>');
-  mf.querySelector('#m-cancel').onclick = closeModal;
-  mf.querySelector('#m-go').onclick = async ()=>{
-    const go = mf.querySelector('#m-go');
-    go.disabled = true; go.textContent = '執行中，請勿關閉…';
-    const mb = document.getElementById('mb'), mfoot = document.getElementById('mf');
-    mb.innerHTML = '<div class="okbox"><b>刪除執行中</b>，請勿關閉本頁。進度每 0.7 秒更新一次。</div>'
-      + '<div class="bar"><i id="pg-bar" style="width:0%"></i></div>'
-      + '<div style="color:var(--tx2);font-size:12.5px;margin-top:6px" id="pg-txt">準備中…</div>'
-      + '<div style="color:var(--tx3);font-size:11.5px;word-break:break-all" id="pg-cur"></div>';
-    mfoot.innerHTML = '';
-    let stopped = false;
-    const poll = async ()=>{
-      if(stopped) return;
-      try{
-        const pr = await fetch('/api/progress',{cache:'no-store'});
-        const pj = await pr.json();
-        const p = pj.progress || {};
-        const done = p.done||0, total = p.total||0;
-        const pct = total ? Math.round(done*100/total) : 0;
-        const bar = document.getElementById('pg-bar');
-        if(bar) bar.style.width = pct+'%';
-        const t = document.getElementById('pg-txt');
-        const where = p.drive && p.drive_count>1
-          ? '（'+(p.drive_index||1)+'/'+(p.drive_count||1)+' 碟：'+p.drive+':）' : '';
-        if(t) t.innerHTML = '<b>'+done+' / '+(total||'?')+'</b>（'+pct+'%）'+where
-          + '｜已移除 '+(p.removed||0)+' 項、殘留 '+(p.remaining||0)+' 項'
-          + (pj.running ? '' : '｜<b>收尾中…</b>');
-        const c = document.getElementById('pg-cur');
-        if(c) c.textContent = p.current ? ('目前：'+p.current) : '';
-      }catch(e){}
-      setTimeout(poll, 700);
-    };
-    poll();
-    try{
-      const r = await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({token:TOKEN, confirm:true, paths:sel.map(x=>x.path)})});
-      const j = await r.json();
-      stopped = true;
-      showResult(j);
-    }catch(e){
-      stopped = true;
-      const mf2 = showModal('執行失敗', '<div class="dangerbox">'+esc(e)+'</div>',
-        '<button id="m-cancel2" class="ghost">關閉</button>');
-      mf2.querySelector('#m-cancel2').onclick = closeModal;
-    }
+    + '<button id="m-go" class="primary" '+(phrase?'disabled':'')+'>確認執行刪除</button>', true);
+  const toggle = document.getElementById('backup-toggle');
+  const note = document.getElementById('backup-note');
+  const input = document.getElementById('confirm-phrase');
+  const go = mf.querySelector('#m-go');
+  const update = ()=>{
+    if(toggle.checked && !bp.can_enable){ toggle.checked=false; }
+    backupChecked = !!toggle.checked;
+    note.textContent = backupChecked
+      ? '本次將建立 ZIP 副本；寫入不完整會阻止刪除。'
+      : '本次不會建立 ZIP 副本；刪除後只保留稽核紀錄。';
+    go.disabled = !!phrase && (!input || input.value !== phrase);
   };
+  if(toggle) toggle.onchange = update;
+  if(input) input.oninput = update;
+  update();
+  mf.querySelector('#m-cancel').onclick = closeModal;
+  go.onclick = ()=>{ if(!go.disabled) executeDelete(sel, backupChecked, phrase); };
+}
+
+document.getElementById('btn-delete').onclick = async ()=>{
+  const sel = DATA.filter(x=>state.picked.has(x.id));
+  if(!sel.length || !API) return;
+  const mf = showModal('正在驗證清理範圍',
+    '<div class="okbox"><span class="spin"></span> 正在由後端驗證路徑、風險與備份空間…</div>',
+    '<button id="m-cancel" class="ghost">取消</button>', true);
+  mf.querySelector('#m-cancel').onclick = closeModal;
+  try{
+    const r = await fetch('/api/delete/preview',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({token:TOKEN, paths:sel.map(x=>x.path)})});
+    const p = await r.json();
+    if(!r.ok || p.status !== 'READY'){
+      const why = (p.rejected||[]).map(x=>'<li><code>'+esc(x.path)+'</code> — '+esc(x.reason)+'</li>').join('');
+      showModal('無法進入刪除確認',
+        '<div class="dangerbox">本次沒有可執行的有效目標。</div><ul>'+why+'</ul>',
+        '<button id="m-cancel" class="ghost">返回調整</button>', true)
+        .querySelector('#m-cancel').onclick = closeModal;
+      return;
+    }
+    renderDeletePreview(p, sel);
+  }catch(e){
+    showModal('風險預覽失敗', '<div class="dangerbox">'+esc(e.message||e)+'</div>',
+      '<button id="m-cancel" class="ghost">關閉</button>', true)
+      .querySelector('#m-cancel').onclick = closeModal;
+  }
 };
 
 function showResult(j){
@@ -774,9 +843,13 @@ function showResult(j){
        ['剔除', (j.rejected||[]).length],['完全移除', j.fully_removed],
        ['部分殘留', j.partial],['刪除前剩餘（合計）', fmt(j.free_before_mb)],
        ['刪除後剩餘（合計）', fmt(j.free_after_mb)],['觀測淨增', fmt(j.observed_gain_mb)],
-       ['帳面目標', fmt(j.target_mb)],['實際可釋放', fmt(j.effective_mb)]]
+       ['帳面目標', fmt(j.target_mb)],['實際可釋放', fmt(j.effective_mb)],
+       ['備份狀態', BACKUP_LABEL[j.backup_status] || j.backup_status || '—']]
       .map(r=>'<tr><td>'+esc(r[0])+'</td><td class="td-size">'+esc(r[1])+'</td></tr>').join('')
     + '</table></div>';
+  if(j.backup_status === 'NOT_REQUESTED'){
+    h += '<div class="warnbox">本次未建立 ZIP 副本；僅保留 manifest、逐項 journal 與執行結果。</div>';
+  }
   if((j.per_drive||[]).length){
     h += '<div class="result"><b>逐碟結果</b><table><tr><th>磁碟</th><th>狀態</th><th>執行</th>'
       + '<th>完全移除</th><th>殘留</th><th style="text-align:right">可釋放</th><th style="text-align:right">淨增</th></tr>'

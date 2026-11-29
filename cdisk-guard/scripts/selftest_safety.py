@@ -123,7 +123,7 @@ class SafetyTests(unittest.TestCase):
                 'error_count': 1, 'errors': ['forced']}), \
                 mock.patch.object(C, 'recycle_bin_residual', return_value=[]):
             res = C.do_delete(self.cfg, [target], scan=self._scan(),
-                              prepared=([item], [], [item]))
+                              prepared=([item], [], [item]), backup_enabled=True)
         self.assertEqual(res['status'], 'ABORTED')
         self.assertTrue(os.path.exists(marker))
 
@@ -153,7 +153,7 @@ class SafetyTests(unittest.TestCase):
         item = self._item(target, nbytes=6)
         with mock.patch.object(C, 'recycle_bin_residual', return_value=[]):
             res = C.do_delete(self.cfg, [target], scan=self._scan(),
-                              prepared=([item], [], [item]))
+                              prepared=([item], [], [item]), backup_enabled=True)
         self.assertEqual(res['status'], 'EXECUTED')
         self.assertEqual(res['fully_removed'], 1)
         self.assertFalse(os.path.exists(target))
@@ -243,6 +243,38 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(merged['free_bytes'], 900)
         self.assertEqual(merged['used_bytes'], 2100)
         self.assertEqual(merged['free_pct'], 30.0)
+
+    def test_explicit_backup_space_shortage_blocks_delete(self):
+        target = os.path.join(self.tmp, 'target')
+        os.makedirs(target)
+        marker = os.path.join(target, 'KEEP.txt')
+        with open(marker, 'w') as f:
+            f.write('keep')
+        item = self._item(target, nbytes=1024)
+        low_disk = {'free_bytes': 0, 'free_gb': 0.0, 'free_pct': 0.0}
+        with mock.patch.object(C, 'disk_info', return_value=low_disk), \
+                mock.patch.object(C, 'recycle_bin_residual', return_value=[]):
+            res = C.do_delete(self.cfg, [target], scan=self._scan(),
+                              prepared=([item], [], [item]), backup_enabled=True)
+        self.assertEqual(res['status'], 'ABORTED')
+        self.assertEqual(res['backup_status'], 'SKIPPED_SPACE')
+        self.assertTrue(os.path.exists(marker))
+
+    def test_backup_default_off_has_no_zip_io(self):
+        target = os.path.join(self.tmp, 'target')
+        os.makedirs(target)
+        with open(os.path.join(target, 'KEEP.txt'), 'w') as f:
+            f.write('keep')
+        item = self._item(target, nbytes=6)
+        with mock.patch.object(C, 'backup_small') as backup, \
+                mock.patch.object(C, 'recycle_bin_residual', return_value=[]):
+            res = C.do_delete(self.cfg, [target], scan=self._scan(),
+                              prepared=([item], [], [item]))
+        self.assertEqual(res['status'], 'EXECUTED')
+        self.assertEqual(res['backup_status'], 'NOT_REQUESTED')
+        self.assertFalse(res['backup_enabled'])
+        backup.assert_not_called()
+        self.assertFalse(os.path.exists(target))
 
     def test_risk_preview_and_levels(self):
         target = os.path.join(self.tmp, 'target')

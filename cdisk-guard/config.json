@@ -36,6 +36,7 @@
     "default_exclusions": ["npm-cache"],
     "default_exclusions_note": "沿用 2026-11-23 使用者指示：跳過不刪除 npm-cache",
     "small_backup_mb": 100,
+    "backup_enabled": false,
     "batch_size": 10,
     "allow_direct_delete": true,
     "require_modal_confirm": true,

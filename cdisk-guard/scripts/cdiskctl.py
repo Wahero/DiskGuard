@@ -1303,6 +1303,7 @@ def render_page(cfg, scans, items, api=False, token=''):
         'exclusions': cfg['delete'].get('default_exclusions', []),
         'default_tiers': cfg['delete'].get('default_tiers', ['A']),
         'backup_limit_mb': cfg['delete'].get('small_backup_mb', 100),
+        'backup_enabled': bool(cfg['delete'].get('backup_enabled', False)),
         'monitor': monitor_drives(cfg),
         'last_delete': read_last_delete(cfg),
         'progress': read_progress(cfg),
@@ -1597,13 +1598,16 @@ def _thumbcache_remaining(path):
     return n
 
 
-def do_delete(cfg, paths, dry_run=False, scan=None, progress=None, prepared=None):
+def do_delete(cfg, paths, dry_run=False, scan=None, progress=None, prepared=None,
+              backup_enabled=None):
     """依 2026-11-23 的流程：manifest → 小項備份 → 分批直接刪除 → 逐項複核 → 紀錄。
 
     progress：可選回呼 `fn(payload)`，每次進度更新時被呼叫（網頁用來推 SSE／輪詢）。
     進度同時以原子寫入 `delete_progress.json`，桌寵與其他行程都能讀到。
     """
     scan = scan or load_scan(cfg) or do_scan(cfg)
+    backup_enabled = (bool(cfg['delete'].get('backup_enabled', False))
+                      if backup_enabled is None else bool(backup_enabled))
     if prepared is None:
         items = build_items(cfg, scan)
     else:
@@ -1642,6 +1646,7 @@ def do_delete(cfg, paths, dry_run=False, scan=None, progress=None, prepared=None
         'rejected': rejected,
         'free_before_mb': round(free_before / MB, 1),
         'dry_run': dry_run,
+        'backup_enabled': backup_enabled,
     }
     if dry_run:
         result['targets'] = [{'path': t['path'], 'bytes': item_bytes(t),
@@ -1725,14 +1730,30 @@ def do_delete(cfg, paths, dry_run=False, scan=None, progress=None, prepared=None
         _write_json_atomic(mp, manifest)
 
 
-    # 2) 小項備份；I/O 不完整時尚未刪除任何目標就中止。
+    # 2) 小項備份；預設關閉，只有明確啟用才做 ZIP IO。
     outcomes = []
     aborted = None
     try:
-        result['backup'] = backup_small(cfg, targets, stamp)
+        if backup_enabled:
+            result['backup'] = backup_small(cfg, targets, stamp)
+        else:
+            result['backup'] = {
+                'path': None, 'roots': 0, 'files': 0, 'bytes': 0,
+                'skipped': 0, 'complete': None, 'safe_to_continue': True,
+                'backup_status': 'NOT_REQUESTED',
+                'skipped_reason': '使用者未啟用實體備份；本次只保留稽核紀錄。',
+            }
     except Exception as e:
         result['backup'] = {'error': str(e), 'complete': False,
-                            'safe_to_continue': False}
+                            'safe_to_continue': False,
+                            'backup_status': 'FAILED'}
+    result['backup_status'] = result['backup'].get('backup_status') or (
+        'COMPLETE' if result['backup'].get('complete') is True else
+        'SKIPPED_SPACE' if result['backup'].get('policy_skip') else
+        'FAILED' if result['backup'].get('complete') is False else 'UNKNOWN')
+    if backup_enabled and result['backup'].get('policy_skip'):
+        result['backup']['safe_to_continue'] = False
+        aborted = '已啟用備份但備份碟空間不足，尚未刪除任何目標。'
     if not result['backup'].get('safe_to_continue', False):
         aborted = '小項備份不完整，已阻止刪除：' + str(
             result['backup'].get('error') or
@@ -2011,7 +2032,7 @@ def prepare_delete_plan(cfg, paths, scans=None, live=False):
         action_counts[action] = action_counts.get(action, 0) + 1
     return {
         'order': order, 'groups': groups, 'rejected': rejected, 'pre': pre,
-        'targets': targets_all, 'grand_total': len(targets_all),
+        'scan_by': scan_by, 'targets': targets_all, 'grand_total': len(targets_all),
         'target_bytes': target_bytes, 'effective_bytes': effective,
         'risk_level': risk_level, 'risk_reasons': risk_reasons,
         'drive_counts': drive_counts, 'tier_counts': tier_counts,
@@ -2019,8 +2040,33 @@ def prepare_delete_plan(cfg, paths, scans=None, live=False):
     }
 
 
+def _backup_plan(cfg, targets):
+    """預覽 ZIP 備份需求；不建立目錄、不寫入。"""
+    limit = float(cfg['delete'].get('small_backup_mb', 100)) * MB
+    eligible = [t for t in targets if t.get('action') == 'direct'
+                and item_bytes(t) < limit]
+    estimated = sum(item_bytes(t) for t in eligible)
+    required = estimated * 2 + 200 * MB
+    host = os.path.splitdrive(out_dir(cfg))[0] + '\\'
+    try:
+        available = disk_info(host)['free_bytes']
+        can_enable = bool(eligible) and available >= required
+        reason = '' if can_enable else (
+            '沒有符合備份條件的小項' if not eligible else '備份碟剩餘空間不足')
+    except OSError:
+        available = None
+        can_enable = False
+        reason = '無法確認備份碟空間'
+    return {
+        'default_enabled': bool(cfg['delete'].get('backup_enabled', False)),
+        'eligible_count': len(eligible), 'estimated_bytes': estimated,
+        'required_free_bytes': required, 'available_bytes': available,
+        'can_enable': can_enable, 'reason': reason,
+    }
+
+
 def preview_delete(cfg, paths, scans=None):
-    """後端統一風險預覽；不做備份、不寫入、不刪除。"""
+    """後端統一風險與備份預覽；不寫入、不刪除。"""
     plan = prepare_delete_plan(cfg, paths, scans=scans, live=True)
     targets = []
     for t in plan['targets']:
@@ -2042,25 +2088,33 @@ def preview_delete(cfg, paths, scans=None):
         'risk_level': plan['risk_level'], 'risk_reasons': plan['risk_reasons'],
         'drive_counts': plan['drive_counts'], 'tier_counts': plan['tier_counts'],
         'action_counts': plan['action_counts'],
+        'backup_plan': _backup_plan(cfg, plan['targets']),
     }
 
 
-def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=None):
+def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=None,
+                              backup_enabled=None):
     """把勾選項目按磁碟分組，逐碟跑既有的 do_delete，再合併成一份結果。"""
+    backup_enabled = (bool(cfg['delete'].get('backup_enabled', False))
+                      if backup_enabled is None else bool(backup_enabled))
     plan = prepare_delete_plan(cfg, paths, scans=scans, live=False)
     order, rejected = plan['order'], plan['rejected']
     pre, grand_total = plan['pre'], plan['grand_total']
+    scan_by = plan['scan_by']
     if not order:
         return {'created': now_str(), 'status': 'DRY_RUN' if dry_run else 'NOOP',
                 'requested': len(paths), 'target_count': 0, 'target_mb': 0,
                 'effective_mb': 0, 'rejected': rejected, 'per_drive': [],
-                'dry_run': dry_run}
+                'dry_run': dry_run, 'backup_enabled': backup_enabled,
+                'backup_status': 'NOT_REQUESTED'}
 
     if dry_run:
         merged = {'created': now_str(), 'status': 'DRY_RUN',
                   'requested': len(paths), 'target_count': 0, 'target_mb': 0.0,
                   'effective_mb': 0.0, 'rejected': list(rejected),
-                  'per_drive': [], 'dry_run': True}
+                  'per_drive': [], 'dry_run': True,
+                  'backup_enabled': backup_enabled,
+                  'backup_status': 'NOT_REQUESTED'}
         for d, c, targets, _items in pre:
             if not targets:
                 continue
@@ -2124,7 +2178,8 @@ def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=No
 
         res = do_delete(c, [t['path'] for t in targets],
                         dry_run=False, scan=scan_by[d], progress=cb,
-                        prepared=(targets, [], items))
+                        prepared=(targets, [], items),
+                        backup_enabled=backup_enabled)
         rejected.extend(res.get('rejected') or [])
         base[0] += len(res.get('outcomes') or [])
         base[1] += int(res.get('fully_removed') or 0)
@@ -2141,12 +2196,28 @@ def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=No
                     'free_after_mb': res.get('free_after_mb'),
                     'manifest': res.get('manifest'),
                     'backup': res.get('backup'),
+                    'backup_status': res.get('backup_status'),
                     'log_path': res.get('log_path'),
                     'recycle_bin_residual': res.get('recycle_bin_residual'),
                     'recycle_bin_cleared': res.get('recycle_bin_cleared')})
 
     def num(k):
         return round(sum(float(p.get(k) or 0) for p in per), 1)
+
+    backup_states = [str(p.get('backup_status') or
+                         (p.get('backup') or {}).get('backup_status') or
+                         (p.get('backup') or {}).get('status') or 'UNKNOWN').upper()
+                     for p in per]
+    if backup_states and all(x == 'NOT_REQUESTED' for x in backup_states):
+        merged_backup_status = 'NOT_REQUESTED'
+    elif 'FAILED' in backup_states:
+        merged_backup_status = 'FAILED'
+    elif 'SKIPPED_SPACE' in backup_states:
+        merged_backup_status = 'SKIPPED_SPACE'
+    elif backup_states and all(x == 'COMPLETE' for x in backup_states):
+        merged_backup_status = 'COMPLETE'
+    else:
+        merged_backup_status = 'UNKNOWN'
 
     merged = {
         'created': now_str(),
@@ -2173,6 +2244,8 @@ def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=No
         'backups': [p['backup'].get('path') for p in per
                     if isinstance(p.get('backup'), dict) and p['backup'].get('path')],
         'dry_run': False,
+        'backup_enabled': backup_enabled,
+        'backup_status': merged_backup_status,
     }
     merged['manifest'] = merged['manifests'][0] if merged['manifests'] else ''
     merged['log_path'] = os.path.join(out_dir(cfg), 'execution_log.md')
@@ -2242,7 +2315,8 @@ def _do_delete_multi_unlocked(cfg, paths, dry_run=False, scans=None, progress=No
 _DELETE_LOCK = threading.Lock()
 
 
-def do_delete_multi(cfg, paths, dry_run=False, scans=None, progress=None):
+def do_delete_multi(cfg, paths, dry_run=False, scans=None, progress=None,
+                    backup_enabled=None):
     """全機同一時間只允許一批刪除；執行緒鎖＋跨行程檔案鎖。"""
     if not _DELETE_LOCK.acquire(blocking=False):
         return {'created': now_str(), 'status': 'BUSY', 'requested': len(paths),
@@ -2257,7 +2331,8 @@ def do_delete_multi(cfg, paths, dry_run=False, scans=None, progress=None):
                 'error': '另一個程序正在刪除'}
     try:
         return _do_delete_multi_unlocked(cfg, paths, dry_run=dry_run,
-                                         scans=scans, progress=progress)
+                                         scans=scans, progress=progress,
+                                         backup_enabled=backup_enabled)
     finally:
         flock.close()
         _DELETE_LOCK.release()
@@ -2461,8 +2536,19 @@ class GuardServer:
                         if not isinstance(paths, list) or not paths:
                             return self._json({'error': 'empty selection'}, 400)
                         dry = bool(body.get('dry_run'))
+                        backup_enabled = bool(body.get('backup_enabled', False))
+                        preview = preview_delete(outer.cfg, paths, scans=outer.scans)
+                        required_phrase = ('确认删除' if preview.get('risk_level') == 'HIGH'
+                                           else '确认清理' if preview.get('risk_level') == 'MEDIUM'
+                                           else '')
+                        if required_phrase and body.get('confirmation_phrase') != required_phrase:
+                            return self._json({'error': 'confirmation phrase mismatch'}, 400)
+                        if backup_enabled and not preview.get('backup_plan', {}).get('can_enable'):
+                            return self._json({'error': preview.get('backup_plan', {}).get('reason')
+                                               or '無法建立備份'}, 400)
                         res = do_delete_multi(outer.cfg, paths, dry_run=dry,
-                                              scans=outer.scans)
+                                              scans=outer.scans,
+                                              backup_enabled=backup_enabled)
                         return self._json(res, 409 if res.get('status') == 'BUSY' else 200)
                     finally:
                         outer._delete_lock.release()
@@ -3209,6 +3295,8 @@ def main(argv=None):
     p.add_argument('--paths', nargs='*', default=None, help='完整路徑；省略=預設 A 檔')
     p.add_argument('--confirm', action='store_true', help='實際執行時必須帶上')
     p.add_argument('--dry-run', action='store_true', dest='sub_dry_run')
+    p.add_argument('--backup', action='store_true',
+                   help='為符合條件的小項建立本機 ZIP 副本（預設關閉）')
     p.add_argument('--resume', metavar='MANIFEST', default=None,
                    help='從上次中斷的 manifest 續跑：只重試仍然存在且仍可刪的目標')
     p = sub.add_parser('selftest')
@@ -3291,7 +3379,8 @@ def main(argv=None):
             if not a.confirm:
                 emit('(add --confirm to actually delete)')
             return 0
-        r = do_delete_multi(cfg, paths, dry_run=False, scans=scans)
+        r = do_delete_multi(cfg, paths, dry_run=False, scans=scans,
+                            backup_enabled=True if a.backup else None)
         emit(json.dumps({k: v for k, v in r.items() if k != 'outcomes'},
                         ensure_ascii=False, indent=2))
         return 0

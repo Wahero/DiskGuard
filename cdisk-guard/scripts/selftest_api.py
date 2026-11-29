@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -92,6 +93,24 @@ class ApiTests(unittest.TestCase):
             self._get('/api/history?status=INVALID')
         self.assertEqual(ctx.exception.code, 400)
 
+    def test_corrupt_history_db_rebuilds(self):
+        db_path = os.path.join(self.out, 'history.db')
+        with open(db_path, 'wb') as f:
+            f.write(b'not a sqlite database')
+        listing = json.loads(self._get('/api/history'))
+        self.assertFalse(listing['degraded'])
+        self.assertGreaterEqual(listing['total'], 1)
+        self.assertTrue(any(name.startswith('history.db.corrupt.')
+                            for name in os.listdir(self.out)))
+
+    def test_history_degraded_when_store_unavailable(self):
+        with mock.patch.object(self.srv, '_get_history',
+                               side_effect=sqlite3.DatabaseError('forced failure')):
+            listing = json.loads(self._get('/api/history'))
+        self.assertTrue(listing['degraded'])
+        self.assertEqual(listing['runs'], [])
+        self.assertIn('forced failure', listing['error'])
+
     def test_delete_preview_ready_and_no_side_effect(self):
         scan = {'created': C.now_str(), 'drive': 'C:\\', 'agg': {}, 'big': [],
                 'users_found': [], 'junk_paths': {}, 'appdata_paths': {},
@@ -105,7 +124,60 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res['status'], 'READY')
         self.assertEqual(res['risk_level'], 'LOW')
         self.assertEqual(res['target_count'], 1)
+        self.assertIn('backup_plan', res)
+        self.assertFalse(res['backup_plan']['default_enabled'])
         self.assertTrue(os.path.exists(os.path.join(self.target, 'KEEP.txt')))
+
+    def _delete_via_api(self, backup_enabled):
+        scan = {'created': C.now_str(), 'drive': 'C:\\', 'agg': {}, 'big': [],
+                'users_found': [], 'junk_paths': {}, 'appdata_paths': {},
+                'temp_paths': {}, 'files_seen': 1, 'dirs_seen': 1,
+                'truncated': False, 'elapsed_sec': 0.0,
+                'disk': C.disk_info('C:\\')}
+        self.srv.scans = [scan]
+        with mock.patch.object(C, 'build_items', return_value=[self.item]), \
+                mock.patch.object(C, 'recycle_bin_residual', return_value=[]):
+            return self._post('/api/delete', {
+                'token': self.srv.token, 'confirm': True,
+                'paths': [self.target], 'backup_enabled': backup_enabled})
+
+    def test_delete_api_requires_medium_phrase(self):
+        self.item['tier'] = 'B'
+        scan = {'created': C.now_str(), 'drive': 'C:\\', 'agg': {}, 'big': [],
+                'users_found': [], 'junk_paths': {}, 'appdata_paths': {},
+                'temp_paths': {}, 'files_seen': 1, 'dirs_seen': 1,
+                'truncated': False, 'elapsed_sec': 0.0,
+                'disk': C.disk_info('C:\\')}
+        self.srv.scans = [scan]
+        with mock.patch.object(C, 'build_items', return_value=[self.item]), \
+                mock.patch.object(C, 'recycle_bin_residual', return_value=[]):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._post('/api/delete', {
+                    'token': self.srv.token, 'confirm': True,
+                    'paths': [self.target], 'backup_enabled': False,
+                    'confirmation_phrase': 'wrong'})
+            self.assertEqual(ctx.exception.code, 400)
+            self.assertTrue(os.path.exists(self.target))
+            res = self._post('/api/delete', {
+                'token': self.srv.token, 'confirm': True,
+                'paths': [self.target], 'backup_enabled': False,
+                'confirmation_phrase': '确认清理'})
+        self.assertEqual(res['status'], 'EXECUTED')
+
+    def test_delete_api_default_backup_off(self):
+        res = self._delete_via_api(False)
+        self.assertEqual(res['status'], 'EXECUTED')
+        self.assertEqual(res['backup_status'], 'NOT_REQUESTED')
+        self.assertFalse(res['backup_enabled'])
+        self.assertFalse(os.path.exists(self.target))
+
+    def test_delete_api_explicit_backup_on(self):
+        res = self._delete_via_api(True)
+        self.assertEqual(res['status'], 'EXECUTED')
+        self.assertEqual(res['backup_status'], 'COMPLETE')
+        self.assertTrue(res['backup_enabled'])
+        self.assertTrue(os.path.exists(res['backups'][0]))
+        self.assertFalse(os.path.exists(self.target))
 
     def test_preview_requires_token_and_paths(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
