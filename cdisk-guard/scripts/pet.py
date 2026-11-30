@@ -1332,6 +1332,13 @@ class PetApp:
         S = self._fs
         F = self._panel_font              # 磁碟面板文字額外 +2 px
 
+        # 版本號以 cdisk-guard/VERSION 為單一來源；快取一次，讀不到就整個不畫。
+        if not hasattr(self, '_ver_txt'):
+            try:
+                self._ver_txt = 'v' + C.version_string()
+            except Exception:
+                self._ver_txt = ''
+
         # 多碟（>1）時，原本「總容量／已用／剩餘／可用比例」四行改成一碟一行，
         # 一眼看出哪顆快滿；單碟時版面與舊版完全相同。後四項永遠是「當前碟」的。
         # 這裡列的是監控範圍（monitor.drives，預設只有 C:）。
@@ -1375,6 +1382,10 @@ class PetApp:
             _brush(hdc, BGR(28, 37, 52), lambda: gdi32.Rectangle(hdc, 0, S(3), W, S(48)))
             _brush(hdc, BGR(58, 72, 94), lambda: gdi32.Rectangle(hdc, 0, S(48), W, S(49)))
             _text(hdc, S(18), S(15), 'DiskGuard · 磁碟用量', F(18), BGR(240, 245, 252), True)
+            if self._ver_txt:
+                _tw = _text_w(hdc, 'DiskGuard · 磁碟用量', F(18), True)
+                _text(hdc, S(18) + _tw + S(7), S(20), self._ver_txt, F(11),
+                      BGR(132, 150, 176), True)
             _text(hdc, S(292), S(18), C.drive_key(d['drive']) + ':', F(14),
                   BGR(160, 176, 198), True)
             y = S(62)
