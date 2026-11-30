@@ -103,6 +103,8 @@ python -c "import pathlib; [compile(p.read_text(encoding='utf-8'), str(p), 'exec
 - 趋势预测需要时间积累；样本不足时界面会明确显示资料不足。
 - 旧扫描缓存没有 `devcache` 字段，需要重新扫描后才会显示实际缓存项。
 - 桌宠交互依赖 Windows 低阶鼠标钩子；钩子只在用量面板可见期间安装，关闭或退出时移除。
+- **本机存在 VSS 快照，删除文件后空间可能不立即回收**：2026-11-30 清掉回收筒里 5.68 GB 测试项，磁盘只增加 1.02 GB，差额 4.4 GB 被 16:09 建立的差分快照扣住（`vssadmin list shadowstorage /for=C:` 显示 Used 4.56 GB）。报「可释放」前必须先查快照。
+- **`SHQueryRecycleBinW` 的 `i64Size` 是逻辑大小**（读 `$I` 记的 `st_size`），不能用来推算物理释放量。
 - 根目录以下文件是既有未跟踪 PNG，提交时应继续排除：
   - `1795924684351.png`
   - `1795924684351 (1).png`
@@ -117,3 +119,7 @@ python -c "import pathlib; [compile(p.read_text(encoding='utf-8'), str(p), 'exec
 5. 提交发布文档，创建 annotated tag `v1.4.0` 并推送。
 6. 使用 `git archive` 生成不含 `cdisk-guard/data/` 的干净 ZIP，计算 SHA256。
 7. 使用 `gh release create` 发布并验证 Release 为 Latest。
+
+**待用户决定**
+
+- 是否删除 2026-11-30 16:09 的 VSS 快照（可回收 4.56 GB，代价是失去该还原点）。系统级操作，需明确授权。
