@@ -470,6 +470,40 @@ def h25():
     return 'PASS', '全庫無 shutil.rmtree 呼叫，刪除一律走 rm_tree_direct'
 
 
+def h27():
+    """H27：卷影複製快照會扣住已刪資料塊。
+
+    2026-11-30 實測：清掉回收筒裡 5.68 GB 測試項，磁碟只增 1.02 GB，
+    且搜不到任何新寫入的大檔。真兇是 16:09 建立的差分快照佔了 4.56 GB。
+
+    只讀查詢，無副作用。查不到（非管理員／VSS 停用）就 SKIP。
+    """
+    try:
+        r = subprocess.run(['vssadmin', 'list', 'shadowstorage', '/for=C:'],
+                           capture_output=True, text=True, timeout=25)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 'SKIP', 'vssadmin 不可用：%s' % exc
+    out = (r.stdout or '') + (r.stderr or '')
+    if 'Used Shadow Copy Storage space' not in out:
+        return 'SKIP', '查不到快照儲存資訊（可能需管理員或 VSS 已停用）'
+
+    used = alloc = 0.0
+    for line in out.splitlines():
+        s = line.strip()
+        try:
+            if s.startswith('Used Shadow Copy Storage space'):
+                used = float(s.split(':')[1].split()[0])
+            elif s.startswith('Allocated Shadow Copy Storage space'):
+                alloc = float(s.split(':')[1].split()[0])
+        except (IndexError, ValueError):
+            pass
+    if used <= 0:
+        return 'PASS', '本機無快照佔用 → 刪除後空間可即時回收'
+    return 'PASS', ('本機快照佔用 %.2f GB（已配置 %.2f GB）→ '
+                    '刪掉的資料塊會被快照扣住，「刪了即釋放」不成立；'
+                    '報可釋放空間前先看這一項' % (used, alloc))
+
+
 # --------------------------------------------------------------------------
 # 登記表
 # --------------------------------------------------------------------------
@@ -486,6 +520,7 @@ CHECKS = [
     ('H13',   'zip 與 repo 比對前必須 CRLF 正規化',             h13),
     ('H19',   're.sub 替換字串含反斜線會被解釋',                h19),
     ('H25',   'shutil.rmtree 會被導向回收筒——全庫禁用',        h25),
+    ('H27',   'VSS 快照扣住已刪資料塊，刪了不釋放',              h27),
 ]
 
 
