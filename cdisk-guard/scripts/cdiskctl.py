@@ -292,9 +292,17 @@ def drive_list(cfg):
 
 
 def monitor_drives(cfg):
-    """只監控剩餘空間的碟（警示／托盤／用量面板）。預設系統碟一顆。"""
+    """只監控剩餘空間的碟（警示／托盤／用量面板）。預設系統碟一顆。
+
+    "auto"／"all"／"*"／空字串與 `drives` 同義，展開為本機所有固定碟。
+    這裡必須跟 `drive_list()` 用同一套展開規則：若只把字串塞進清單，
+    `norm_drive('auto')` 會得出幽靈盤符 `'AUTO:\\'`——面板顯示「讀不到」、
+    新插的碟永不進監控，而且不會報錯（2026-11-30 實測）。
+    """
     raw = (cfg.get('monitor') or {}).get('drives')
     if isinstance(raw, str):
+        if raw.strip().lower() in ('auto', 'all', '*', ''):
+            return all_drives() or [system_drive()]
         raw = [raw]
     if not isinstance(raw, list) or not raw:
         raw = [cfg.get('drive') or system_drive()]
@@ -3303,6 +3311,18 @@ def cmd_selftest(cfg, with_ui=False):
                monitor_drives(cfg) == [system_drive()] or
                cfg.get('monitor', {}).get('drives'),
                '、'.join(drive_key(d) for d in monitor_drives(cfg))))
+    # "auto" 必須展開成真實碟，不能變成幽靈盤符 AUTO:\（2026-11-30 實測過：
+    # 舊版 monitor_drives 只把字串包成清單，norm_drive('auto') → 'AUTO:\\'，
+    # 面板顯示「讀不到」且新碟永不進監控，還不報錯）。
+    _auto_bad = []
+    for _v in ('auto', 'all', '*', '', 'AUTO', ' Auto '):
+        _r = monitor_drives({'drive': system_drive(), 'monitor': {'drives': _v}})
+        if not _r or 'AUTO:\\' in _r or not all(drive_exists(d) for d in _r):
+            _auto_bad.append('%r→%s' % (_v, _r))
+    ok.append(('monitor auto expands to real drives', not _auto_bad,
+               '；'.join(_auto_bad) or 'auto/all/*/空字串 均展開為 %s' %
+               '、'.join(drive_key(d) for d in
+                         monitor_drives({'monitor': {'drives': 'auto'}}))))
 
     html = render_page(cfg, scans, allitems, api=False)
     ok.append(('render_page', '__DATA__' not in html and 'const DATA' in html,
