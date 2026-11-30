@@ -471,12 +471,15 @@ def h25():
 
 
 def h27():
-    """H27：卷影複製快照會扣住已刪資料塊。
+    """H27：`vssadmin` 的 shadow storage 是**记账值**，不是簇占用。
 
-    2026-11-30 實測：清掉回收筒裡 5.68 GB 測試項，磁碟只增 1.02 GB，
-    且搜不到任何新寫入的大檔。真兇是 16:09 建立的差分快照佔了 4.56 GB。
+    2026-11-30 20:14 实测（本项目最重要的一次自我更正）：
+    删掉报 ``Used 4.60 GB`` 的差分快照后，``fsutil volume diskfree C:``
+    的 free **零变化**（17.66 → 17.65 GB，少的 0.01 是同时新建还原点的
+    开销）。也就是说 VSS 的 used/allocated 与 NTFS 的簇占用是两套口径。
 
-    只讀查詢，無副作用。查不到（非管理員／VSS 停用）就 SKIP。
+    因此本项**不能**用来推断「删掉快照能拿回多少」。只读查询，无副作用。
+    查不到（非管理员／VSS 停用）就 SKIP。
     """
     try:
         r = subprocess.run(['vssadmin', 'list', 'shadowstorage', '/for=C:'],
@@ -485,7 +488,7 @@ def h27():
         return 'SKIP', 'vssadmin 不可用：%s' % exc
     out = (r.stdout or '') + (r.stderr or '')
     if 'Used Shadow Copy Storage space' not in out:
-        return 'SKIP', '查不到快照儲存資訊（可能需管理員或 VSS 已停用）'
+        return 'SKIP', '查不到快照储存资讯（可能需管理员或 VSS 已停用）'
 
     used = alloc = 0.0
     for line in out.splitlines():
@@ -498,10 +501,50 @@ def h27():
         except (IndexError, ValueError):
             pass
     if used <= 0:
-        return 'PASS', '本機無快照佔用 → 刪除後空間可即時回收'
-    return 'PASS', ('本機快照佔用 %.2f GB（已配置 %.2f GB）→ '
-                    '刪掉的資料塊會被快照扣住，「刪了即釋放」不成立；'
-                    '報可釋放空間前先看這一項' % (used, alloc))
+        return 'PASS', ('本机无快照占用。注意：这只说明「没有需要解释的快照」，'
+                        '不代表删除就一定即回收（见 H25／H29）')
+    return 'PASS', ('快照记账占用 %.2f GB（已配置 %.2f GB）——**这是记账值，'
+                    '不是簇**。要判断「删掉能拿回多少」，必须删前后各跑一次 '
+                    'fsutil volume diskfree C: 看 free 差，不能拿这个数相减'
+                    % (used, alloc))
+
+
+def h28():
+    """H28：跨口径相减必生假差额——只能人工判断，无法机器验。
+
+    2026-11-30 的误判根源：拿 `SHQueryRecycleBinW` 的**逻辑大小**（5.68 GB）
+    减 `fsutil` 的**簇增量**（1.02 GB），得出「4.4 GB 缺口」，再拿 `vssadmin`
+    的**记账值**（4.56 GB）去「对上」这个缺口——三个不同口径的数字凑出一个
+    看起来很吻合的错结论。真相是 5.68 GB 逻辑 ≈ 1.02 GB 簇，本来就没有缺口。
+
+    这里不做断言，只把「当前这台机器上这三个数分别是多少」打印出来，让复核的
+    人亲眼看到它们不可相减。
+    """
+    parts = []
+    try:
+        r = subprocess.run(['fsutil', 'volume', 'diskfree', 'C:'],
+                           capture_output=True, text=True, timeout=20)
+        for line in (r.stdout or '').splitlines():
+            if line.strip().startswith('Total free bytes'):
+                parts.append('fsutil free = %s' % line.split('(')[-1].rstrip(') '))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        n, size = recycle_stats()
+        parts.append('回收站逻辑 = %.2f GB / %d 项' % (size / 2**30, n))
+    except Exception:                                   # noqa: BLE001
+        pass
+    try:
+        r = subprocess.run(['vssadmin', 'list', 'shadowstorage', '/for=C:'],
+                           capture_output=True, text=True, timeout=25)
+        for line in (r.stdout or '').splitlines():
+            if line.strip().startswith('Used Shadow Copy Storage space'):
+                parts.append('VSS 记账 = %s' % line.split(':', 1)[1].strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    detail = '；'.join(parts) if parts else '三项都取不到'
+    return 'MANUAL', (detail + '。三者口径不同（簇／逻辑／记账），相减必错；'
+                      '请按 rules.md §4.2 维护约定 5 的「口径五问」逐条过。')
 
 
 # --------------------------------------------------------------------------
@@ -520,7 +563,8 @@ CHECKS = [
     ('H13',   'zip 與 repo 比對前必須 CRLF 正規化',             h13),
     ('H19',   're.sub 替換字串含反斜線會被解釋',                h19),
     ('H25',   'shutil.rmtree 會被導向回收筒——全庫禁用',        h25),
-    ('H27',   'VSS 快照扣住已刪資料塊，刪了不釋放',              h27),
+    ('H27',   'vssadmin 的快照儲存是記帳值，不是簇佔用',        h27),
+    ('H28',   '跨口徑相減必生假差額（邏輯／簇／記帳）',          h28),
 ]
 
 

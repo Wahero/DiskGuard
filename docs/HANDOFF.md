@@ -103,8 +103,9 @@ python -c "import pathlib; [compile(p.read_text(encoding='utf-8'), str(p), 'exec
 - 趋势预测需要时间积累；样本不足时界面会明确显示资料不足。
 - 旧扫描缓存没有 `devcache` 字段，需要重新扫描后才会显示实际缓存项。
 - 桌宠交互依赖 Windows 低阶鼠标钩子；钩子只在用量面板可见期间安装，关闭或退出时移除。
-- **本机存在 VSS 快照，删除文件后空间可能不立即回收**：2026-11-30 清掉回收筒里 5.68 GB 测试项，磁盘只增加 1.02 GB，差额 4.4 GB 被 16:09 建立的差分快照扣住（`vssadmin list shadowstorage /for=C:` 显示 Used 4.56 GB）。报「可释放」前必须先查快照。
+- **`vssadmin list shadowstorage` 的 Used／Allocated 是记账值，不是簇占用**（2026-11-30 更正）。曾据「清回收筒 5.68 GB 只回 1.02 GB、差额被 4.56 GB 快照扣住」下结论，20:14 实测删掉该快照后磁盘 free **零变化**（17.66 → 17.65 GB，少的 0.01 是同时新建还原点的开销），证明差额根本不存在——5.68 GB 是 `$I` 记的**逻辑**大小，实际簇约 1.02 GB，已完全释放。判断「删了能回收多少」必须删前后各跑一次 `fsutil volume diskfree C:` 看 free 差。
 - **`SHQueryRecycleBinW` 的 `i64Size` 是逻辑大小**（读 `$I` 记的 `st_size`），不能用来推算物理释放量。
+- **不同口径的数字不得相减**：逻辑大小／簇占用／VSS 记账三者混用，会凭空造出一个「缺口」，再去找机制解释它，就必然误判（本次虚报 4.4 GB 缺口、误指 VSS 为真凶）。报数前先过 `references/rules.md` §4.2 维护约定 5 的「口径五问」，案例簿见 §4.3。
 - 根目录以下文件是既有未跟踪 PNG，提交时应继续排除：
   - `1795924684351.png`
   - `1795924684351 (1).png`
@@ -120,6 +121,6 @@ python -c "import pathlib; [compile(p.read_text(encoding='utf-8'), str(p), 'exec
 6. 使用 `git archive` 生成不含 `cdisk-guard/data/` 的干净 ZIP，计算 SHA256。
 7. 使用 `gh release create` 发布并验证 Release 为 Latest。
 
-**待用户决定**
+**已处理（2026-11-30 20:14）**
 
-- 是否删除 2026-11-30 16:09 的 VSS 快照（可回收 4.56 GB，代价是失去该还原点）。系统级操作，需明确授权。
+- VSS 快照 `{f69803a7…}`（16:09，报占 4.60 GB）已按用户选择的 B 方案删除，并立即建立新还原点 #96（`DiskGuard 手动还原点`）。删除**未释放任何空间**——这正是上条更正的由来。当前 C: 剩余 17.65 GB（3.71%）。
