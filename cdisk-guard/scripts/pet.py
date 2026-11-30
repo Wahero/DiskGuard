@@ -87,12 +87,13 @@ WM_TIMER_HOVER = 4                 # 懸停表情動畫計時器
 WM_TIMER_BLINK = 5                 # 待機隨機眨眼（一次性 timer 鏈，不常駐輪詢）
 WM_UI = WM_APP + 9                 # worker → UI 執行緒訊息
 WM_USAGE_DISMISS = WM_APP + 10     # 全域滑鼠鉤子通知用量面板關閉
-# 待機眨眼：平均 10 s 一次（9–11 s 隨機，保留一點不規律感）；閉眼 110 ms；
-# 12% 機率連眨兩下。間隔越長 → 喚醒次數越少（省 CPU）。
-BLINK_GAP_SEC = (9.0, 11.0)
+# 待機眨眼：平均 7.5 s 一次（6–9 s 隨機，保留一點不規律感）；閉眼 110 ms；
+# 15% 機率連眨兩下。間隔越長 → 喚醒次數越少（省 CPU）。
+# 6.39：由 9–11 s／12% 調快（Boss 反饋 9–11 s 久看像發愣）。
+BLINK_GAP_SEC = (6.0, 9.0)
 BLINK_CLOSED_SEC = 0.11
 BLINK_DOUBLE_SEC = 0.15
-BLINK_DOUBLE_P = 0.12
+BLINK_DOUBLE_P = 0.15
 TME_LEAVE = 0x00000002
 WH_MOUSE_LL = 14
 HC_ACTION = 0
