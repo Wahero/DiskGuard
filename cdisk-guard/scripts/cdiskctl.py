@@ -31,6 +31,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import dg_common as COM
 import devcache as DEV
 import disk_trend as TREND
+import measure as MEA
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, 'scripts')
@@ -841,6 +842,43 @@ def do_scan(cfg, budget_sec=None, verbose=False):
 
     disk = disk_info(drive)
     record_disk_sample(cfg, disk, drive)
+    # 空間校準：按路徑累加會把硬連結算多次、把稀疏檔按邏輯大小算。
+    # 只對夠大的項目抽樣，命中才全量精算（見 measure.py 的說明），
+    # 結果寫進 scan['measure']，由 build_items 掛到對應項目上。
+    meas = {}
+    try:
+        mcfg = cfg.get('measure', {}) or {}
+        if mcfg.get('enabled', True):
+            floor = float(mcfg.get('min_mb', 200)) * MB
+            budget = float(mcfg.get('budget_sec', 60))
+            stop_at = time.monotonic() + budget
+            cands = []
+            for g in ('junk', 'appdata', 'temp', 'devcache'):
+                for k, p in (paths.get(g) or {}).items():
+                    b = (agg.get(g) or {}).get(k, 0)
+                    if p and b >= floor:
+                        cands.append((int(b), p))
+            cands.sort(reverse=True)
+            for b, p in cands:
+                left = stop_at - time.monotonic()
+                if left <= 1.0:
+                    break
+                r = MEA.calibrate(
+                    p, b, sample=int(mcfg.get('sample', 160)),
+                    probe_budget=min(1.5, left),
+                    exact_budget=max(2.0, min(30.0, left - 0.5)))
+                if r.get('mode') == 'exact' and (r.get('dup') or r.get('sparse')
+                                                 or r.get('partial')):
+                    meas[p.rstrip('\\').lower()] = r
+            if meas:
+                log(cfg, 'measure calibrated %d item(s), dup=%d MB sparse=%d MB partial=%d MB'
+                    % (len(meas),
+                       int(sum(x.get('dup', 0) for x in meas.values()) / MB),
+                       int(sum(x.get('sparse', 0) for x in meas.values()) / MB),
+                       int(sum(x.get('partial', 0) for x in meas.values()) / MB)))
+    except Exception as exc:      # 校準失敗不能擋掃描
+        log(cfg, 'measure calibration skipped: %r' % (exc,))
+
     scan = {
         'created': now_str(),
         'drive': drive,
@@ -860,6 +898,7 @@ def do_scan(cfg, budget_sec=None, verbose=False):
         'temp_paths': {'|'.join(k[1:]): v for k, v in paths['temp'].items()},
         'devcache_paths': {k[1]: v for k, v in paths['devcache'].items()},
         'devcache_kinds': {k[1]: v for k, v in dev_kinds.items()},
+        'measure': meas,
     }
     p = scan_path(cfg)
     # 不得以「截斷的快掃」覆蓋既有的完整掃描：截斷結果對所有 bucket 都是低估，
@@ -1169,6 +1208,32 @@ def build_items(cfg, scan):
                         and x['selectable']
                         and not x['locked'] and not x['excluded']
                         and not x['nested_in'])
+
+    # 空間校準：scan 時算好的實測值只掛在有差異的項目上。
+    # 沒有這個欄位，代表按路徑累加的邏輯大小已可信（抽樣未見硬連結／稀疏）。
+    meas = scan.get('measure') or {}
+    if meas:
+        for x in items:
+            m = meas.get(x['path'].rstrip('\\').lower())
+            if not m or m.get('mode') != 'exact' or m.get('truncated'):
+                continue
+            x['measure'] = {
+                'logical_mb': round(m.get('logical', 0) / MB, 1),
+                'dedup_mb': round(m.get('dedup', 0) / MB, 1),
+                'dup_mb': round(m.get('dup', 0) / MB, 1),
+                'sparse_mb': round(m.get('sparse', 0) / MB, 1),
+                'partial_mb': round(m.get('partial', 0) / MB, 1),
+                'releasable_mb': round(m.get('releasable', 0) / MB, 1),
+                'files': int(m.get('files') or 0),
+            }
+            x['nominal_bytes'] = x['bytes']
+            x['bytes'] = int(m['releasable'])
+            x['mb'] = round(x['bytes'] / MB, 1)
+            if x['bytes'] <= 0:
+                # 資料全被外部連結引用：刪了不釋放，不該預設勾選
+                x['default'] = False
+                x['note'] = ('⚠ 實測可釋放 0：這些檔案的資料被其他路徑的硬連結'
+                             '共用，刪掉目錄不會釋放空間。' + x['note'])
     return items
 
 

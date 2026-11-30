@@ -68,3 +68,29 @@
 - `nested_in` 標記讓「帳面選取量」與「實際可釋放量」分開顯示。
 - 刪除前後的剩餘空間使用同一函式取值；「觀測淨增」與「目標帳面值」並列，
   差值可能來自其他程式寫入，不冒充精確成果。
+
+### 4.1 按資料實體計量，不按路徑（v1.3.1 起強制）
+
+程式的預設假設「一個路徑＝一份資料」在 Windows 上不成立，兩類情況會高估可釋放量：
+
+1. **硬連結**：同一份資料被多個路徑引用（Rust `target/`、Python `venv`、npm／pnpm store、
+   `WinSxS`→`System32`、`robocopy /create` 備份）。按路徑加會算兩次以上。
+2. **稀疏／壓縮檔**：`st_size` 是邏輯大小，WSL 的 `ext4.vhdx`、虛擬機磁碟、NTFS 壓縮檔的
+   實體佔用可能遠小於它。
+
+**必須知道的 Windows 陷阱**：`DirEntry.stat()` 的 `st_ino` 與 `st_nlink` **恆為 0**
+（資料來自 `FindFirstFile` 的 `WIN32_FIND_DATA`，沒有這兩欄，CPython 填空值）。
+因此「`e.stat().st_nlink > 1` 就是硬連結」這個判斷**永遠不成立**，會讓人誤以為本機沒有硬連結。
+要拿真值只能用 `os.stat()`（`CreateFile` → `GetFileInformationByHandle`），代價是每檔一次開啟。
+
+規則：
+
+- 掃描階段對 **≥200 MB** 的候選項抽樣 160 檔；抽到 `nlink > 1` 或稀疏才做全量精算
+  （`measure.py`），全程受 `measure.budget_sec`（預設 60 s）約束。
+- 精算結果寫進 `scan['measure']`；項目帶 `measure` 欄位時，`bytes` 必須是 **`releasable`**
+  （真的刪掉能還給系統的量），帳面值保留在 `nominal_bytes`。
+- **連結落在目標之外的 inode 不計入可釋放**：`nlink` 大於在該路徑內的出現次數時，刪掉本地
+  這一份不會釋放資料塊（npm `_npx` 指向 `_cacache` 就是這種）。此量記為 `partial`。
+- `releasable == 0` 的項目**取消預設勾選**並在說明標明「刪了不釋放」，避免白做一輪。
+- 稀疏／壓縮只對 ≥64 MB 的單檔查 `GetCompressedFileSizeW`，避免全盤逐檔呼叫拖慢掃描。
+- 頁面以 `*` 標記被校正過的項目，滑過可看帳面值與差異來源；口徑說明寫在頁尾，不佔首屏。

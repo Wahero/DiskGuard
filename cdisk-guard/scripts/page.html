@@ -131,6 +131,7 @@ tr:hover td{background:#1a2330}
 td.ck{width:34px;text-align:center;padding-top:9px}
 td.td-tier{width:66px}
 td.td-size{width:92px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:650}
+.size-mk{color:#c8871f;font-weight:800;margin-left:2px;cursor:help;border-bottom:1px dotted currentColor}
 .tier{display:inline-block;padding:1px 7px;border-radius:5px;font-size:10.5px;font-weight:700;
  border:1px solid;white-space:nowrap}
 .tA{color:#7ee787;background:#12261a;border-color:#2f6b3c}
@@ -317,6 +318,10 @@ summary .sm,.safety-title .sm{margin-left:auto;font-weight:400;font-size:11.5px;
         範圍：<b>__SCOPE_TEXT__</b>；單一報告包含所有已分析磁碟。</p>
         <p>「合計」是該分類全部項目的帳面總和；「可刪」已扣除<b>父子重疊</b>與<b>依設定排除</b>的項目，
         與後端 <code>validate_targets</code> 的算法一致，因此會小於合計。</p>
+        <p><b>硬連結與稀疏檔</b>：同一份資料可能被多個路徑引用（例如套件快取的臨時目錄只是指向快取本體的
+        硬連結），或是稀疏／壓縮檔。按路徑累加會高估可釋放量——刪掉一個連結並不會釋放資料塊。
+        帶 <b class="size-mk">*</b> 的項目已改用實體計量（按檔案 ID 去重、按實際分配大小校正），
+        顯示的就是「真的刪掉能還給系統的量」；滑過星號可看帳面值與差異來源。</p>
         <p>掃描檔案數與耗時見頁首；若顯示「已達時間上限」，表示本次為截斷快掃，數字僅供參考。</p>
       </div>
     </details>
@@ -386,6 +391,19 @@ const state = {
 const fmt = mb => (mb >= 1024 ? (mb/1024).toFixed(2)+' GB' : mb.toFixed(1)+' MB');
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const mbOf = x => x.bytes!=null ? x.bytes/(1024*1024) : Number(x.mb||0);
+// 被實體計量校正過的項目：顯示已換成「實際可釋放」，並用 * 標出可查差異
+const sizeMark = x => {
+  const m = x && x.measure;
+  if(!m) return '';
+  const bits = [];
+  if(m.dup_mb>0) bits.push('硬連結重複 '+fmt(m.dup_mb));
+  if(m.sparse_mb>0) bits.push('稀疏／壓縮 '+fmt(m.sparse_mb));
+  if(m.partial_mb>0) bits.push('連結在別處 '+fmt(m.partial_mb));
+  if(!bits.length) return '';
+  const tip = '帳面 '+fmt(m.logical_mb)+'；'+bits.join('；')
+    + '。實際可釋放 '+fmt(m.releasable_mb);
+  return '<span class="size-mk" title="'+esc(tip)+'">*</span>';
+};
 const sumMB = a => a.reduce((s,x)=>s+mbOf(x),0);
 // 與後端 effective_bytes 同口徑：只扣除「本批確實選取且動作為 direct」的祖先。
 const effMB = a => {
@@ -515,7 +533,7 @@ function rowHTML(x, common){
     + esc(x.name)+tags+'</div>'
     + '<div class="path">'+esc(x.path)+'</div>'
     + note + '</td>'
-    + '<td class="td-size">'+fmt(x.mb)+'</td></tr>';
+    + '<td class="td-size">'+fmt(x.mb)+sizeMark(x)+'</td></tr>';
 }
 
 // 找出本類「幾乎每項都一樣」的說明，提到類說明只講一次
