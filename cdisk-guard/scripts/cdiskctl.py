@@ -29,6 +29,8 @@ from ctypes import wintypes
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 import dg_common as COM
+import devcache as DEV
+import disk_trend as TREND
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, 'scripts')
@@ -148,6 +150,8 @@ def classify(kind, name, path):
         return 'B', NOTE['B']
     if kind == 'temp':
         return 'A', NOTE['A']
+    if kind == 'devcache':
+        return 'B', DEV.describe(name)
     if kind in ('localapp', 'roaming'):
         if 'tencent' in n or 'kingsoft' in n or 'wechat' in n:
             return 'C', '含聊天記錄／文件備份，絕不能整目錄刪除；請在軟體內清理快取。'
@@ -423,6 +427,41 @@ def write_state(cfg, st):
     COM.atomic_write_json(os.path.join(out_dir(cfg), 'state.json'), st)
 
 
+def _trend_config(cfg):
+    """趨勢設定無效時退回保守預設，不影響掃描與刪除。"""
+    try:
+        return TREND.normalize_config(cfg.get('trend'))
+    except (TypeError, ValueError):
+        return TREND.normalize_config()
+
+
+def record_disk_sample(cfg, disk=None, drive=None):
+    """記錄一筆磁碟可用空間；同一時間桶只保留最新一筆。"""
+    drive = norm_drive(drive or cfg.get('drive'))
+    disk = disk or disk_info(drive)
+    try:
+        with STATE_LOCK:
+            st = read_state(cfg)
+            sd = state_for(st, drive)
+            samples = sd.get('disk_samples') or []
+            sd['disk_samples'] = TREND.append_sample(
+                samples, disk, config=_trend_config(cfg))
+            write_state(cfg, st)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def predict_disk_trend(cfg, drive=None, disk=None):
+    """讀取歷史樣本並預測趨勢；資料不足時不給耗盡時間。"""
+    drive = norm_drive(drive or cfg.get('drive'))
+    st = read_state(cfg)
+    samples = state_for(st, drive).get('disk_samples') or []
+    disk = disk or disk_info(drive)
+    return TREND.predict(samples, disk,
+                         float(cfg['alert'].get('threshold_pct', 2.0)),
+                         config=_trend_config(cfg))
+
+
 def state_for(st, drive):
     """回傳某顆碟的狀態子字典（自動建立，寫回 st 本身）。
 
@@ -685,7 +724,7 @@ def _junk_specs(drive, user_names):
 
 
 def do_scan(cfg, budget_sec=None, verbose=False):
-    """一次遍歷聚合六個維度；跳過 reparse point，避免 junction 自引用重複計算。"""
+    """一次遍歷聚合七個維度；跳過 reparse point，避免 junction 自引用重複計算。"""
     drive = cfg['drive']
     sc = cfg['scan']
     budget = budget_sec or sc.get('budget_sec', 600)
@@ -698,8 +737,9 @@ def do_scan(cfg, budget_sec=None, verbose=False):
         junk_map[rel] = lab
 
     agg = {'root': {}, 'user': {}, 'useritem': {}, 'junk': {},
-           'appdata': {}, 'temp': {}, 'big': []}
-    paths = {'junk': {}, 'appdata': {}, 'temp': {}}
+           'appdata': {}, 'temp': {}, 'devcache': {}, 'big': []}
+    paths = {'junk': {}, 'appdata': {}, 'temp': {}, 'devcache': {}}
+    dev_kinds = {}
     denied = set()
     files_seen, dirs_seen, truncated = 0, 0, False
     big_heap = []          # (size, path, mtime) 維持 top N
@@ -708,12 +748,12 @@ def do_scan(cfg, budget_sec=None, verbose=False):
 
     # 注意：'C:' 在 Windows 是「該磁碟的目前目錄」，必須用 'C:\' 才是根目錄
     root_path = drive if drive.endswith('\\') else drive + '\\'
-    # 廣度優先：時間預算用盡時，六個維度都能保留均勻的覆蓋率；
+    # 廣度優先：時間預算用盡時，各維度都能保留均勻的覆蓋率；
     # 若用 LIFO 深搜，會整段卡在單一子樹，導致 Users / Windows 完全沒被統計。
-    # (路徑, 相對 parts, 繼承的垃圾點 bucket keys)
-    queue = deque([(root_path, [], ())])
+    # (路徑, 相對 parts, 繼承的垃圾點 keys, 繼承的開發者快取 keys)
+    queue = deque([(root_path, [], (), ())])
     while queue and not truncated:
-        cur, parts, inherited_junk = queue.popleft()
+        cur, parts, inherited_junk, inherited_dev = queue.popleft()
         dirs_seen += 1
         if dirs_seen % 256 == 0 and time.monotonic() > deadline:
             truncated = True
@@ -746,6 +786,7 @@ def do_scan(cfg, budget_sec=None, verbose=False):
             paths['junk'].setdefault(jkey, os.path.join(drive, *parts))
             junk_keys = inherited_junk + (jkey,)
         keys.extend(junk_keys)
+        keys.extend(inherited_dev)
         bucket_refs = [(k, agg[k[0]]) for k in keys]
         root_bucket = agg['root']
         root_files_key = ('root', '__ROOT_FILES__')
@@ -772,7 +813,16 @@ def do_scan(cfg, budget_sec=None, verbose=False):
                 if stat.S_ISDIR(st.st_mode):
                     if sc.get('skip_reparse', True) and st.st_file_attributes & 0x400:
                         continue
-                    queue.append((e.path, parts + [e.name], junk_keys))
+                    dev_keys = inherited_dev
+                    if cfg.get('devcache', {}).get('enabled', True) and not inherited_dev:
+                        kind = DEV.cache_kind(cur, e.name)
+                        if kind:
+                            rel = os.path.relpath(e.path, drive).lower()
+                            dkey = ('devcache', rel)
+                            paths['devcache'][dkey] = e.path
+                            dev_kinds[dkey] = kind
+                            dev_keys = inherited_dev + (dkey,)
+                    queue.append((e.path, parts + [e.name], junk_keys, dev_keys))
                     continue
                 sz = st.st_size
                 files_seen += 1
@@ -790,6 +840,7 @@ def do_scan(cfg, budget_sec=None, verbose=False):
                         heapq.heapreplace(big_heap, (sz, e.path, mt))
 
     disk = disk_info(drive)
+    record_disk_sample(cfg, disk, drive)
     scan = {
         'created': now_str(),
         'drive': drive,
@@ -807,6 +858,8 @@ def do_scan(cfg, budget_sec=None, verbose=False):
         'junk_paths': {k[1]: v for k, v in paths['junk'].items()},
         'appdata_paths': {'|'.join(k[1:]): v for k, v in paths['appdata'].items()},
         'temp_paths': {'|'.join(k[1:]): v for k, v in paths['temp'].items()},
+        'devcache_paths': {k[1]: v for k, v in paths['devcache'].items()},
+        'devcache_kinds': {k[1]: v for k, v in dev_kinds.items()},
     }
     p = scan_path(cfg)
     # 不得以「截斷的快掃」覆蓋既有的完整掃描：截斷結果對所有 bucket 都是低估，
@@ -979,6 +1032,8 @@ def build_items(cfg, scan):
     jp = scan.get('junk_paths', {})
     ap = scan.get('appdata_paths', {})
     tp = scan.get('temp_paths', {})
+    dp = scan.get('devcache_paths', {})
+    dk = scan.get('devcache_kinds', {})
     raw = []
     junk_labels = {rel: lab for lab, rel in
                    _junk_specs(drive, scan.get('users_found', []))}
@@ -1025,6 +1080,12 @@ def build_items(cfg, scan):
         path = tp.get(key) or os.path.join(
             drive, 'Users', k[1], 'AppData', 'Local', 'Temp', k[2])
         push('appdata', 'temp', k[2], r, path)
+    for r in agg.get('devcache', []):
+        k = r['key']
+        rel = k[1]
+        path = dp.get(rel) or os.path.join(drive, *rel.split('\\'))
+        kind = dk.get(rel) or os.path.basename(path.rstrip('\\')).lower()
+        push('devcache', 'devcache', kind, r, path)
     for r in scan.get('big', [])[:cfg['scan'].get('top_n', 40)]:
         push('big', 'big', os.path.basename(r['path']) or r['path'],
              r, r['path'])
@@ -1103,7 +1164,8 @@ def build_items(cfg, scan):
         x['nested_in'] = nested_by_idx.get(i)
         if x['nested_in']:
             x['note'] = '⚠ 若父項也勾選，子項會被剔除；單獨勾選仍可處理。' + x['note']
-        x['default'] = (x['tier'] in dcfg.get('default_tiers', ['A'])
+        x['default'] = (x['kind'] != 'devcache'
+                        and x['tier'] in dcfg.get('default_tiers', ['A'])
                         and x['selectable']
                         and not x['locked'] and not x['excluded']
                         and not x['nested_in'])
@@ -1304,6 +1366,7 @@ def render_page(cfg, scans, items, api=False, token=''):
         'default_tiers': cfg['delete'].get('default_tiers', ['A']),
         'backup_limit_mb': cfg['delete'].get('small_backup_mb', 100),
         'backup_enabled': bool(cfg['delete'].get('backup_enabled', False)),
+        'trend': predict_disk_trend(cfg, cfg['drive']),
         'monitor': monitor_drives(cfg),
         'last_delete': read_last_delete(cfg),
         'progress': read_progress(cfg),
@@ -3109,6 +3172,7 @@ def cmd_watch(cfg, once=False, interval=None, no_alert=False, force_alert=False,
             disk, dv = worst_monitor(cfg)
             log(cfg, 'check %s pct=%.2f free=%.2fGB' %
                 (dv, disk['free_pct'], disk['free_gb']))
+            record_disk_sample(cfg, disk, dv)
 
             if disk['free_pct'] < cfg['alert']['threshold_pct'] or force_alert:
                 if not no_alert:

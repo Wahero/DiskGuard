@@ -86,6 +86,7 @@ WM_MOUSELEAVE = 0x02A3             # TrackMouseEvent 送出的離開通知
 WM_TIMER_HOVER = 4                 # 懸停表情動畫計時器
 WM_TIMER_BLINK = 5                 # 待機隨機眨眼（一次性 timer 鏈，不常駐輪詢）
 WM_UI = WM_APP + 9                 # worker → UI 執行緒訊息
+WM_USAGE_DISMISS = WM_APP + 10     # 全域滑鼠鉤子通知用量面板關閉
 # 待機眨眼：平均 10 s 一次（9–11 s 隨機，保留一點不規律感）；閉眼 110 ms；
 # 12% 機率連眨兩下。間隔越長 → 喚醒次數越少（省 CPU）。
 BLINK_GAP_SEC = (9.0, 11.0)
@@ -430,6 +431,11 @@ def _overlap_area(a, b):
     w = max(0, min(a[2], b[2]) - max(a[0], b[0]))
     h = max(0, min(a[3], b[3]) - max(a[1], b[1]))
     return w * h
+
+
+def _point_in_rect(rect, x, y):
+    """點是否落在 (left, top, right, bottom) 矩形內；邊界視為在內。"""
+    return bool(rect and rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3])
 
 
 def _choose_panel_position(pet_rect, panel_w, panel_h, bounds,
@@ -890,6 +896,9 @@ class PetApp:
         self.pet_win = None
         self.usage_win = None
         self.usage_until = 0.0
+        self.usage_hook = None
+        self.usage_hook_proc = None
+        self.usage_toggle_suppressed_until = 0.0
         # 自繪右鍵選單（本機 WM_MEASUREITEM／WM_DRAWITEM 未送達，不能用系統 owner-draw）
         self.menu_win = None
         self.menu_panels = []         # 多層選單：每層一個 Layered 面板（第 0 層是頂層）
@@ -1127,6 +1136,9 @@ class PetApp:
             if msg == WM_UI:
                 self._drain_ui()
                 return 0
+            if msg == WM_USAGE_DISMISS:
+                self.hide_usage()
+                return 0
             if msg == WM_TIMER:
                 if wparam == WM_TIMER_USAGE:
                     if time.time() >= self.usage_until:
@@ -1143,7 +1155,10 @@ class PetApp:
                 return 0
             if msg == 0x0100:         # WM_KEYDOWN -- 不處理，避免干擾
                 return 0
-            if msg == 0x0201:         # WM_LBUTTONDOWN（桌寵）
+            if msg == 0x0201:         # WM_LBUTTONDOWN
+                if self.usage_win and hwnd == self.usage_win.hwnd:
+                    self.hide_usage()          # 面板內左鍵仍沿用「左鍵關閉」
+                    return 0
                 if self.pet_win:
                     self.hover_reset(repaint=False)  # 抓取造型稍後一次畫好
                     r = self.pet_win.rect()
@@ -1248,7 +1263,7 @@ class PetApp:
             n = len(C.monitor_drives(self.cfg))
         except Exception:
             n = 1
-        return self._fs(340), self._fs(316) + self._fs(22) * max(0, n - 4)
+        return self._fs(340), self._fs(338) + self._fs(22) * max(0, n - 4)
 
     def _tray_left_anchor(self):
         r = RECT()
@@ -1258,6 +1273,9 @@ class PetApp:
         return self._idle_pos()
 
     def toggle_usage(self, anchor):
+        if time.monotonic() < self.usage_toggle_suppressed_until:
+            self.usage_toggle_suppressed_until = 0.0
+            return
         if self.usage_win and user32.IsWindowVisible(self.usage_win.hwnd):
             self.hide_usage()
             return
@@ -1298,9 +1316,18 @@ class PetApp:
         nxt = (datetime.datetime.now() +
                datetime.timedelta(seconds=int(self.p['check_interval_sec']))
                ).strftime('%H:%M:%S')
-        st = ('暫停守護' if time.time() < self.paused_until else
+        st = ('免打擾' if self.dnd_active else
+              '暫停守護' if time.time() < self.paused_until else
               '分析中' if self.frame == 'scan' else '監測中')
         low = d['free_pct'] < threshold
+        trend = C.predict_disk_trend(self.cfg, self.cfg['drive'], d)
+        trend_text = trend.get('short_message') or '資料不足'
+        if trend.get('eta_days') is not None:
+            trend_text = '約 %.0f 天後達警戒線' % trend['eta_days']
+        trend_color = {
+            'critical': BGR(255, 128, 128), 'draining': BGR(255, 190, 120),
+            'recovering': BGR(126, 224, 168), 'stable': BGR(126, 142, 246),
+        }.get(trend.get('status'), BGR(160, 176, 198))
 
         S = self._fs
         F = self._panel_font              # 磁碟面板文字額外 +2 px
@@ -1337,6 +1364,7 @@ class PetApp:
              BGR(200, 186, 255)),
             ('上次分析', scan_t, BGR(232, 238, 246)),
             ('下次檢查', nxt, BGR(232, 238, 246)),
+            ('空間趨勢', trend_text, trend_color),
             ('狀態', st, BGR(200, 214, 232)),
         ]
 
@@ -1395,13 +1423,21 @@ class PetApp:
         self.usage_until = time.time() + int(self.p['usage_timeout_sec'])
         user32.SetTimer(self.hwnd, WM_TIMER_USAGE,
                         int(self.p['usage_timeout_sec'] * 1000), None)
+        self._start_usage_hook()
         event(self.cfg, 'panel_open', disk_pct=d['free_pct'])
 
     def hide_usage(self):
+        was_visible = bool(self.usage_win and
+                           user32.IsWindowVisible(self.usage_win.hwnd))
+        self._stop_usage_hook()
+        if self.hwnd:
+            user32.KillTimer(self.hwnd, WM_TIMER_USAGE)
         if self.usage_win:
             self.usage_win.show(False)
-        self.sfx('panel_close')
-        event(self.cfg, 'panel_close')
+        self.usage_until = 0.0
+        if was_visible:
+            self.sfx('panel_close')
+            event(self.cfg, 'panel_close')
 
     # ---------- 右鍵選單（兩層：常用動作 ＋ 系統設置） ----------
     # 2026-11-26 精簡原則：頂層只留「按了會改變結果」的動作，設定類全部收進
@@ -1642,6 +1678,58 @@ class PetApp:
         except Exception:
             pass
         return fallback
+
+    def _window_physical_rect(self, win):
+        """取得視窗物理矩形；視窗尚未建立或讀取失敗時回傳 None。"""
+        if not win:
+            return None
+        try:
+            left, top, right, bottom = win.rect()
+            if right <= left or bottom <= top:
+                return None
+            return self._physical_rect(win.hwnd, (left, top, right - left, bottom - top))
+        except Exception:
+            return None
+
+    def _usage_mouse_hook(self, ncode, wparam, lparam):
+        """面板顯示期間，左鍵點在面板與桌寵以外就通知 UI 關閉。"""
+        try:
+            if ncode >= HC_ACTION and wparam == WM_LBUTTONDOWN and \
+                    self.usage_win and user32.IsWindowVisible(self.usage_win.hwnd):
+                ms = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                px, py = ms.pt.x, ms.pt.y
+                if _point_in_rect(self._window_physical_rect(self.usage_win), px, py):
+                    return user32.CallNextHookEx(None, ncode, wparam, lparam)
+                if _point_in_rect(self._window_physical_rect(self.pet_win), px, py):
+                    # 點貓仍交給原本的 toggle；先清除上一次外部點擊的抑制旗標。
+                    self.usage_toggle_suppressed_until = 0.0
+                    return user32.CallNextHookEx(None, ncode, wparam, lparam)
+                # 外部點擊可能落在托盤圖示；短暫抑制同一次後續 toggle，避免先關又重開。
+                self.usage_toggle_suppressed_until = time.monotonic() + 0.35
+                if self.hwnd:
+                    user32.PostMessageW(self.hwnd, WM_USAGE_DISMISS, 0, 0)
+        except Exception:
+            pass
+        return user32.CallNextHookEx(None, ncode, wparam, lparam)
+
+    def _start_usage_hook(self):
+        """只在使用量面板可見時安裝低階滑鼠鉤子。"""
+        if self.usage_hook or not self.hwnd or not self.usage_win:
+            return
+        self.usage_toggle_suppressed_until = 0.0
+        self.usage_hook_proc = HOOKPROC(self._usage_mouse_hook)
+        self.usage_hook = user32.SetWindowsHookExW(
+            WH_MOUSE_LL, self.usage_hook_proc, kernel32.GetModuleHandleW(None), 0)
+        if not self.usage_hook:
+            self.usage_hook_proc = None
+
+    def _stop_usage_hook(self):
+        hook, self.usage_hook = self.usage_hook, None
+        try:
+            if hook:
+                user32.UnhookWindowsHookEx(hook)
+        finally:
+            self.usage_hook_proc = None
 
     def _menu_mouse_hook(self, ncode, wparam, lparam, state):
         """低階滑鼠鉤子：點在選單矩形外就 PostMessage 關閉訊息。
@@ -2813,6 +2901,7 @@ class PetApp:
                             continue
                         C.log(cfg, 'pet check %s pct=%.2f free=%.2fGB' %
                               (dv, di['free_pct'], di['free_gb']))
+                        C.record_disk_sample(cfg, di, dv)
                         if di['free_pct'] < cfg['alert']['threshold_pct']:
                             lows.append((di['free_pct'], dv))
                     if lows and now >= self.paused_until and not self.dnd_active:
@@ -2911,6 +3000,7 @@ class PetApp:
             except Exception:
                 pass
             self._menu_close_from(0)      # 多層選單：每一層都是獨立視窗
+            self._stop_usage_hook()
             for w in (self.bubble_win, self.menu_win, self.usage_win, self.pet_win):
                 if w:
                     w.close()
@@ -3109,6 +3199,16 @@ def cmd_selftest(cfg):
     ok.append(('panel avoids pet',
                left_pos[0] >= 136 and right_pos[0] + 391 <= 1784,
                'left-cat->right panel; right-cat->left panel'))
+    dismiss_probe = object.__new__(PetApp)
+    dismiss_probe.usage_toggle_suppressed_until = time.monotonic() + 1.0
+    opened = []
+    dismiss_probe.show_usage = lambda anchor: opened.append(anchor)
+    dismiss_probe.toggle_usage(None)
+    ok.append(('usage dismiss guard',
+               not opened and dismiss_probe.usage_toggle_suppressed_until == 0.0
+               and _point_in_rect((10, 20, 110, 120), 10, 120)
+               and not _point_in_rect((10, 20, 110, 120), 111, 120),
+               'outside click closes; pet click can reopen'))
     demo_scan = {'agg': {'root': [
         {'key': ['root', 'Windows'], 'bytes': 100},
         {'key': ['root', 'Games'], 'bytes': 50},

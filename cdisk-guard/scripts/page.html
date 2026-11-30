@@ -42,6 +42,9 @@ h1{font-size:18px;margin:0;letter-spacing:.3px}
 .dhint{margin-top:7px;font-size:11.5px;color:var(--tx3);font-variant-numeric:tabular-nums}
 .dhint b{color:var(--tx2);font-weight:600}
 .dhint span{white-space:nowrap}   /* 數字不要被拆到兩行 */
+.trendline{margin-top:6px;font-size:11.5px;color:var(--tx2);font-variant-numeric:tabular-nums}
+.trendline.down{color:#ffbe78}.trendline.up{color:#7ee787}.trendline.critical{color:#ff9b95}
+.trendline .conf{color:var(--tx3);margin-left:6px}
 .warnline{margin-top:9px;font-size:12px;color:#f0d9a8;display:flex;gap:10px;flex-wrap:wrap;align-items:baseline}
 .warnline b{color:#ffd98a}
 .warnline a{font-size:12px;white-space:nowrap}
@@ -150,13 +153,14 @@ td.td-size{width:92px;text-align:right;white-space:nowrap;font-variant-numeric:t
 .ntitle{font-size:13px;color:var(--tx2);font-weight:650;margin:0 0 8px;display:flex;
  align-items:center;gap:8px;flex-wrap:wrap}
 .ntitle span{color:var(--tx3);font-weight:400;font-size:11.5px}
-details{border:1px solid var(--line);border-radius:9px;background:var(--card);margin:7px 0}
-summary{padding:10px 14px;cursor:pointer;font-weight:600;font-size:13px;list-style:none;
+details,.safety-block{border:1px solid var(--line);border-radius:9px;background:var(--card);margin:7px 0}
+summary,.safety-title{padding:10px 14px;font-weight:600;font-size:13px;
  display:flex;align-items:center;gap:9px}
+summary{cursor:pointer;list-style:none}
 summary::-webkit-details-marker{display:none}
 summary::before{content:"\25B8";color:var(--tx3);font-size:10px;transition:transform .14s}
 details[open] summary::before{transform:rotate(90deg)}
-summary .sm{margin-left:auto;font-weight:400;font-size:11.5px;color:var(--tx3);white-space:nowrap}
+summary .sm,.safety-title .sm{margin-left:auto;font-weight:400;font-size:11.5px;color:var(--tx3);white-space:nowrap}
 .dbody{padding:0 14px 13px;font-size:12.5px;color:var(--tx2);line-height:1.8}
 .dbody b{color:var(--tx)}
 .dbody p{margin:7px 0}
@@ -237,6 +241,7 @@ summary .sm{margin-left:auto;font-weight:400;font-size:11.5px;color:var(--tx3);w
     </div>
     <div class="verdict" id="verdict"></div>
     <div class="bar" id="diskbar"><i style="width:0%"></i></div>
+    <div class="trendline" id="trendline"></div>
     <div class="dhint" id="diskhint"></div>
     <div class="chips" id="chips"></div>
     <div id="missing"></div>
@@ -295,21 +300,6 @@ summary .sm{margin-left:auto;font-weight:400;font-size:11.5px;color:var(--tx3);w
       </div>
     </details>
 
-    <details>
-      <summary>七、安全邊界與執行流程<span class="sm">不可逆</span></summary>
-      <div class="dbody">
-        <p><b>執行順序</b>：① 剔除 C 檔／鎖定項／父子重疊子項／設定排除項 → ② 寫入完整 manifest →
-        ③ &lt;100 MB 小項做 ZIP 備份 → ④ 每批最多 10 項、直接刪除（使用中檔案自動略過） →
-        ⑤ 逐項複核 → ⑥ 同資料來源對比空間 → ⑦ 寫執行紀錄。</p>
-        <p><b>多磁碟</b>：勾選可以跨碟，執行時按磁碟分組、逐碟刪除；每顆碟各有自己的 manifest、備份與逐項紀錄，合計結果另存一份。</p>
-        <p><b>特殊動作</b>：Explorer 只刪 <code>thumbcache_*.db</code>；回收站依設定走
-        <code>SHEmptyRecycleBinW</code>（只清本碟），目錄本身不刪；他人 SID 的回收站殘留只回報、不清除。</p>
-        <p><b>不可逆</b>：本工具直接刪除、不主動移入回收站；但部分環境（非系統碟、第三方檔案篩選）仍可能被系統留一份在該碟回收站，
-        實際殘留以「回收站殘留」為準。觀測淨增受其他程式寫入影響，與帳面目標值分開呈現。</p>
-        <p>本頁由只綁 <code>127.0.0.1</code> 的本機後端提供，一次性 token，閒置 600 秒自動關閉；不含任何外部請求。</p>
-      </div>
-    </details>
-
     <details id="lastrun-details">
       <summary>上次執行紀錄<span class="sm" id="lastrun-sm"></span></summary>
       <div class="dbody" id="lastrun-body"></div>
@@ -330,6 +320,21 @@ summary .sm{margin-left:auto;font-weight:400;font-size:11.5px;color:var(--tx3);w
         <p>掃描檔案數與耗時見頁首；若顯示「已達時間上限」，表示本次為截斷快掃，數字僅供參考。</p>
       </div>
     </details>
+
+    <section class="safety-block" aria-labelledby="safety-title">
+      <div class="safety-title" id="safety-title">七、安全邊界與執行流程<span class="sm">不可逆</span></div>
+      <div class="dbody">
+        <p><b>執行順序</b>：① 剔除 C 檔／鎖定項／父子重疊子項／設定排除項 → ② 寫入完整 manifest →
+        ③ &lt;100 MB 小項做 ZIP 備份 → ④ 每批最多 10 項、直接刪除（使用中檔案自動略過） →
+        ⑤ 逐項複核 → ⑥ 同資料來源對比空間 → ⑦ 寫執行紀錄。</p>
+        <p><b>多磁碟</b>：勾選可以跨碟，執行時按磁碟分組、逐碟刪除；每顆碟各有自己的 manifest、備份與逐項紀錄，合計結果另存一份。</p>
+        <p><b>特殊動作</b>：Explorer 只刪 <code>thumbcache_*.db</code>；回收站依設定走
+        <code>SHEmptyRecycleBinW</code>（只清本碟），目錄本身不刪；他人 SID 的回收站殘留只回報、不清除。</p>
+        <p><b>不可逆</b>：本工具直接刪除、不主動移入回收站；但部分環境（非系統碟、第三方檔案篩選）仍可能被系統留一份在該碟回收站，
+        實際殘留以「回收站殘留」為準。觀測淨增受其他程式寫入影響，與帳面目標值分開呈現。</p>
+        <p>本頁由只綁 <code>127.0.0.1</code> 的本機後端提供，一次性 token，閒置 600 秒自動關閉；不含任何外部請求。</p>
+      </div>
+    </section>
 
     <div class="foot">cdisk-guard · 純本機 Python stdlib 產生 · 運行期零模型呼叫</div>
   </footer>
@@ -363,7 +368,8 @@ const GROUPS = [
   {id:'useritem', no:'三', title:'各用戶目錄明細', desc:'逐用戶列出第一層目錄內容與佔用；個人文件與憑證目錄一律鎖定。'},
   {id:'junk',     no:'四', title:'已知垃圾點',     desc:'系統與應用程式快取、暫存、更新包；A 檔為主要回收來源。'},
   {id:'appdata',  no:'五', title:'AppData 細項',   desc:'Local／Roaming 第一層子目錄，以及 Temp 下的大型子項。'},
-  {id:'big',      no:'六', title:'大檔案 TOP',     desc:'大於設定門檻的單一檔案；安裝包／壓縮檔歸 B 檔，請自行判斷。'}
+  {id:'devcache', no:'六', title:'開發者快取',     desc:'依專案標記識別 node_modules、.venv、target 等可重建內容；一律 B 級、不預設勾選。'},
+  {id:'big',      no:'七', title:'大檔案 TOP',     desc:'大於設定門檻的單一檔案；安裝包／壓縮檔歸 B 檔，請自行判斷。'}
 ];
 
 // 收合狀態獨立保存：篩選／排序／勾選／重繪都不會動它
@@ -446,6 +452,15 @@ function renderHero(){
   const bar = document.getElementById('diskbar');
   bar.classList.toggle('low', low);
   bar.firstElementChild.style.width = (100-T.free_pct).toFixed(1)+'%';
+
+  const trend = META.trend || {};
+  const trendArrow = {down:'↓', up:'↑', flat:'→', unknown:'·'}[trend.direction] || '·';
+  const confidence = {high:'高可信', medium:'中可信', low:'低可信'}[trend.confidence] || '低可信';
+  const trendNode = document.getElementById('trendline');
+  trendNode.className = 'trendline ' + (trend.status === 'draining' ? 'down' :
+    trend.status === 'recovering' ? 'up' : trend.status === 'critical' ? 'critical' : '');
+  trendNode.innerHTML = '<span>'+esc(trendArrow+' '+(trend.message||'趨勢資料不足'))+'</span>'
+    + '<span class="conf">'+esc(confidence)+' · '+esc(trend.samples||0)+' 筆樣本</span>';
 
   document.getElementById('diskhint').innerHTML =
     '<span>合計 <b>'+esc(T.total_gb)+' GB</b></span> ｜ <span>已用 '+esc((100-T.free_pct).toFixed(2))+'%</span> ｜ '

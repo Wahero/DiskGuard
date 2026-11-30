@@ -219,6 +219,45 @@ class SafetyTests(unittest.TestCase):
         self.assertFalse(errors)
         self.assertIn('writer', COM.read_json(path))
 
+    def test_disk_trend_sampling_and_prediction(self):
+        disk = {'total_bytes': 100 * C.GB, 'free_bytes': 50 * C.GB,
+                'total_gb': 100.0, 'free_gb': 50.0, 'free_pct': 50.0}
+        C.record_disk_sample(self.cfg, disk, 'C:\\')
+        C.record_disk_sample(self.cfg, disk, 'C:\\')
+        st = C.read_state(self.cfg)
+        self.assertEqual(len(C.state_for(st, 'C:\\')['disk_samples']), 1)
+
+        base = time.time() - 2 * 86400
+        samples = []
+        for i in range(48):
+            samples.append({'ts': base + i * 3600,
+                            'total_bytes': 100 * C.GB,
+                            'free_bytes': int((50 - (i / 24.0)) * C.GB)})
+        st = C.read_state(self.cfg)
+        C.state_for(st, 'C:\\')['disk_samples'] = samples
+        C.write_state(self.cfg, st)
+        trend = C.predict_disk_trend(self.cfg, 'C:\\', disk)
+        self.assertEqual(trend['status'], 'draining')
+        self.assertIsNotNone(trend['eta_days'])
+        self.assertGreater(trend['eta_days'], 0)
+
+    def test_devcache_items_are_manual_b_tier(self):
+        rel = r'users\test\project\node_modules'
+        path = r'C:\Users\test\project\node_modules'
+        scan = self._scan()
+        scan['agg'] = {'devcache': [{'key': ['devcache', rel],
+                                    'bytes': 4096, 'mb': 0.0}]}
+        scan['devcache_paths'] = {rel: path}
+        scan['devcache_kinds'] = {rel: 'node_modules'}
+        cfg = copy.deepcopy(self.cfg)
+        cfg['delete']['default_tiers'] = ['A', 'B']
+        item = next(x for x in C.build_items(cfg, scan)
+                    if x['group'] == 'devcache')
+        self.assertEqual(item['tier'], 'B')
+        self.assertFalse(item['default'])
+        self.assertTrue(item['selectable'])
+        self.assertIn('不預設勾選', item['note'])
+
     def test_scan_bytes_and_merge_precision(self):
         raw_bytes = 123456789
         scan = self._scan()

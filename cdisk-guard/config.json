@@ -31,6 +31,17 @@
     "max_age_hours": 24,
     "serve_budget_sec": 180
   },
+  "trend": {
+    "enabled": true,
+    "sample_interval_sec": 900,
+    "history_days": 30,
+    "max_samples": 4000,
+    "min_samples": 24,
+    "min_span_hours": 6
+  },
+  "devcache": {
+    "enabled": true
+  },
   "delete": {
     "default_tiers": ["A"],
     "default_exclusions": ["npm-cache"],

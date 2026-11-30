@@ -14,6 +14,7 @@ _vhd/
 
 # 開發過程的工作筆記（含本機路徑與內部紀錄）
 HANDOFF.md
+!docs/HANDOFF.md
 STATUS.md
 MEMORY.md
 deskpet-*.md
