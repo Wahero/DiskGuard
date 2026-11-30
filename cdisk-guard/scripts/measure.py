@@ -24,10 +24,12 @@ Windows 的 ``DirEntry.stat()`` **不提供 ino／nlink**——資料來自 ``Fi
 ``logical``    按路徑累加的邏輯大小（舊報告的口徑）
 ``dedup``      同一 ``(st_dev, st_ino)`` 只計一次
 ``dup``        ``logical - dedup``，硬連結造成的虛高
-``sparse``     邏輯減實體（僅對 >= ``alloc_over`` 的檔案查，避免全盤拖慢）
+``sparse``     邏輯減實體（稀疏／壓縮；僅對 >= ``alloc_over`` 的檔案查）
+``slack``      實體減邏輯（簇鬆弛；同一批檔案順帶算出，方向與 sparse 相反）
 ``partial``    nlink 大於「在 root 內出現次數」的 inode 總量——刪掉 root 內那個連結
                並不會釋放資料塊（``_npx`` 就是這種）
 ``releasable`` 整批刪掉真正能還給系統的量 = ``dedup - sparse - partial``
+               （刻意不加回 slack：寧可低估，不誇大）
 
 最後一項才是「可釋放空間」的正確答案；前四項用來向使用者解釋差異來源。
 """
@@ -45,20 +47,67 @@ GB = 1024 * MB
 REPARSE_POINT = 0x400
 
 _k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+
+# ---- 真實分配大小：GetFileInformationByHandleEx(FileStandardInfo) ----------
+# 為甚麼不用 GetCompressedFileSizeW：那個只反映「壓縮後大小」，未壓縮的檔案
+# 直接回邏輯大小，**簇鬆弛完全看不到**。實測 4200 B 的檔案實際佔 8192 B
+# （2 個 4 KB 簇），GetCompressedFileSizeW 仍回 4200。稀疏檔兩者都回 0，
+# 所以它只在稀疏／壓縮場景「看起來正確」，一旦換成普通小檔就失真。
+FILE_READ_ATTRIBUTES = 0x80
+FILE_SHARE_ALL = 0x7
+OPEN_EXISTING = 3
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+FileStandardInfo = 1
+INVALID_HANDLE = (wintypes.HANDLE(-1).value, -1)
+
+
+class _FILE_STANDARD_INFO(ctypes.Structure):
+    _fields_ = [('AllocationSize', ctypes.c_longlong),
+                ('EndOfFile', ctypes.c_longlong),
+                ('NumberOfLinks', wintypes.DWORD),
+                ('DeletePending', wintypes.BOOLEAN),
+                ('Directory', wintypes.BOOLEAN)]
+
+
+_CreateFileW = _k32.CreateFileW
+_CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                         ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                         wintypes.HANDLE]
+_CreateFileW.restype = wintypes.HANDLE
+
+_GetFileInformationByHandleEx = _k32.GetFileInformationByHandleEx
+_GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                          ctypes.c_void_p, wintypes.DWORD]
+_GetFileInformationByHandleEx.restype = wintypes.BOOL
+_CloseHandle = _k32.CloseHandle
+_CloseHandle.argtypes = [wintypes.HANDLE]
+
 _GetCompressedFileSizeW = _k32.GetCompressedFileSizeW
 _GetCompressedFileSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
 _GetCompressedFileSizeW.restype = wintypes.DWORD
 
 
 def alloc_size(path, fallback=None):
-    """實際分配位元組（含 NTFS 壓縮）；取不到就退回 fallback。
+    """真實佔用位元組：含簇對齊（鬆弛）與 NTFS 壓縮／稀疏。
 
-    ``st_size`` 對稀疏檔會報邏輯大小，只有這個 API 能看到真實佔用。
-    對目錄無效，呼叫端須先確認是普通檔案。
+    對目錄無效，呼叫端須先確認是普通檔案。拿不到時退回
+    ``GetCompressedFileSizeW``（仍比 ``st_size`` 準），再不行才回 ``fallback``。
     """
+    h = _CreateFileW(str(path), FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, None,
+                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None)
+    if h not in INVALID_HANDLE:
+        try:
+            info = _FILE_STANDARD_INFO()
+            if _GetFileInformationByHandleEx(h, FileStandardInfo,
+                                             ctypes.byref(info),
+                                             ctypes.sizeof(info)):
+                return info.AllocationSize
+        finally:
+            _CloseHandle(h)
+
     hi = wintypes.DWORD(0)
     ctypes.set_last_error(0)
-    lo = _GetCompressedFileSizeW(path, ctypes.byref(hi))
+    lo = _GetCompressedFileSizeW(str(path), ctypes.byref(hi))
     if lo == 0xFFFFFFFF and ctypes.get_last_error():
         return fallback
     return (hi.value << 32) | lo
