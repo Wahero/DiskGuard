@@ -139,6 +139,65 @@ def is_reparse_path(path):
         return False
 
 
+def rm_tree_direct(path):
+    """逐檔 ``os.unlink`` 後自底向上 ``os.rmdir``；**刻意不用 ``shutil.rmtree``**。
+
+    2026-11-30 本機實測（``selftest_assumptions`` H9）：
+
+    ==========================  ==============
+    ``os.unlink(檔案)``          真刪，回收筒不動
+    ``shutil.rmtree(目錄)``      **整包進回收筒**
+    ==========================  ==============
+
+    原因：CPython 的 ``shutil.rmtree`` 在 Windows 走 ``os.open`` ＋ ``dir_fd``
+    的相對句柄刪除（底層 ``SetFileInformationByHandle``），被本機 360 檔案
+    篩選器（``360Box64.sys``／``360FsFlt.sys``）重定向到資源回收筒；而
+    ``os.unlink(path)`` 走 ``DeleteFileW`` 則直接放行。
+    後果是「刪了但空間沒釋放」，稀疏檔進回收筒還會**實體化**（0 位元組變
+    邏輯大小），磁碟反而更滿。
+
+    回傳 ``(removed, errors)``。不跟隨 reparse point。
+    """
+    removed = errors = 0
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0, 1
+    if st.st_file_attributes & 0x400:
+        return 0, 1
+    if not stat.S_ISDIR(st.st_mode):
+        try:
+            os.unlink(path)
+            return 1, 0
+        except OSError:
+            return 0, 1
+
+    for dp, dns, fns in os.walk(path, topdown=False):
+        if os.path.islink(dp):
+            errors += 1
+            continue
+        for fn in fns:
+            full = os.path.join(dp, fn)
+            try:
+                if os.lstat(full).st_file_attributes & 0x400:
+                    continue
+                os.unlink(full)
+                removed += 1
+            except OSError:
+                errors += 1
+        for dn in dns:
+            full = os.path.join(dp, dn)
+            try:
+                os.rmdir(full)
+            except OSError:
+                errors += 1
+    try:
+        os.rmdir(path)
+    except OSError:
+        errors += 1
+    return removed, errors
+
+
 def nearest_ancestors(paths):
     """回傳每個路徑最近的祖先索引；O(N log N)，取代雙重迴圈。"""
     paths = list(paths)

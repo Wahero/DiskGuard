@@ -50,7 +50,7 @@
 
 | `delete_method` | 適用 | 做法 |
 |---|---|---|
-| `direct` | 一般 A 檔快取／暫存 | Python `shutil.rmtree`／逐檔刪除，鎖定檔略過並記數 |
+| `direct` | 一般 A 檔快取／暫存 | **逐檔 `os.unlink` ＋ `os.rmdir`**（`dg_common.rm_tree_direct`／`cdiskctl.rmtree_safe`），鎖定檔略過並記數。**禁用 `shutil.rmtree`**——它會整包進回收筒，見 §4.2 H25 |
 | `thumbcache_only` | `...\Microsoft\Windows\Explorer` | 只刪 `thumbcache_*.db`，保留目錄 |
 | `empty_recycle_bin` | `C:\$Recycle.Bin` | `shell32.SHEmptyRecycleBinW`，不碰目錄本身 |
 | `denied` | 權限不足的系統快取 | 照常嘗試，失敗記入殘留，不中斷整批 |
@@ -123,9 +123,10 @@
 | **H5** | 刪檔就釋放空間 | 第三方檔案篩選器（本機 `360Box64.sys`／`360FsFlt.sys`）把刪除導向回收站 | 空間沒釋放卻以為清了 | H5 只做偵測；實證要在**兩顆碟**各刪 5 MB 比對 |
 | **H7** | `'C:'` 可當根目錄 | **永遠**（`'C:'` 隨當前工作目錄解析） | 掃錯目錄、白算 | 同上 H7 |
 | **H8** | 一次 `scandir` 能看全 | 權限不足（`System Volume Information`）、reparse point 自引用 | 低估；junction 迴圈 | 看 `denied` 計數；跳 `attributes & 0x400` |
-| **H9** | `os.unlink`／`Remove-Item` 是直接刪除 | 篩選器攔截、回收站語義隨碟而異 | 同上 | 同上 H9（C: 已驗直刪；換碟要重驗） |
+| **H9** | `os.unlink` 是直接刪除 | 改用 `shutil.rmtree` 時**不成立**（見 H25）；第三方篩選器語義隨碟而異 | 空間不釋放，卻以為清了 | 同上 H9（唯一檔名 ＋ `SHQueryRecycleBinW`，等 2.5 s） |
 | **H11** | 清回收站會清全部 | `Clear-RecycleBin`／`SHEmptyRecycleBinW` 只動**當前 SID**；不帶碟根時可能清整機 | 誤刪他人資料 | 同上 H11（本機兩個 SID 各有內容） |
 | **H12** | 刪除後剩餘空間立即增加 | 篩選器延遲、其他行程同時寫入 | `observed_gain_mb=0` 被誤判為失敗 | 由 H9 覆蓋：同函式取前後值，差值異常先查回收站 |
+| **H25** | 用 `shutil.rmtree` 刪目錄＝真刪除 | **本機永遠不成立**：它走 `os.open`＋`dir_fd` 的句柄相對刪除（`SetFileInformationByHandle`），被 360 篩選器導向回收筒；稀疏檔進去還會**實體化**（0 位元組變邏輯大小） | 刪完磁碟反而更滿 | 同上 H25（AST 靜態掃描，全庫禁用；實測：`os.unlink` 真刪、`shutil.rmtree` 進回收筒、自寫逐檔刪真刪） |
 
 #### C. 介面、自動化、發版（非計量，但同樣靜默出錯）
 

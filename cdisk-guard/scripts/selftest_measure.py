@@ -16,6 +16,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import measure  # noqa: E402
+import dg_common as COM  # noqa: E402
 
 MB = 1024 * 1024
 PASS = FAIL = SKIP = 0
@@ -155,7 +156,7 @@ def main():
               '%.3fs truncated=%s' % (dt, r['truncated']))
 
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        COM.rm_tree_direct(base)   # 不用 shutil.rmtree：會被導向回收筒
 
     print('\n結果：%d 通過、%d 失敗、%d 略過' % (PASS, FAIL, SKIP))
     return 0 if FAIL == 0 else 1

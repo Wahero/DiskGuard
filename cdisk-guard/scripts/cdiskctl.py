@@ -3337,7 +3337,7 @@ def cmd_selftest(cfg, with_ui=False):
                    dry_one['status'] == 'DRY_RUN' and os.path.exists(marker),
                    'isolated temp target preserved'))
     finally:
-        shutil.rmtree(iso, ignore_errors=True)
+        COM.rm_tree_direct(iso)   # 不用 shutil.rmtree：它會把檔案送進回收筒
 
     # 後端只在 127.0.0.1 上起一次，不開瀏覽器
     import urllib.request

@@ -43,7 +43,8 @@ class SafetyTests(unittest.TestCase):
         }
 
     def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        # 不用 shutil.rmtree：它會被篩選器導向回收筒，空間不釋放
+        COM.rm_tree_direct(self.tmp)
 
     def _item(self, path, action='direct', nbytes=1234):
         return {'id': 'C-i001', 'drive': 'C:\\', 'letter': 'C',

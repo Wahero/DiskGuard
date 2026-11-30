@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import cdiskctl as C
+import dg_common as COM
 
 
 class ApiTests(unittest.TestCase):
@@ -59,7 +60,8 @@ class ApiTests(unittest.TestCase):
 
     def tearDown(self):
         self.srv.close()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        # 不用 shutil.rmtree：它會被篩選器導向回收筒，空間不釋放
+        COM.rm_tree_direct(self.tmp)
 
     def _get(self, path):
         with urllib.request.urlopen(self.srv.url + path.lstrip('/'), timeout=5) as r:

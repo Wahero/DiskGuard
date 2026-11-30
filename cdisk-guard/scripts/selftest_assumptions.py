@@ -14,6 +14,7 @@
 退出碼 0 ＝ 無 FAIL（MANUAL／SKIP 不影響）。
 """
 
+import ast
 import ctypes
 import os
 import re
@@ -23,10 +24,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from ctypes import wintypes
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import measure as M
+import dg_common as COM
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.normpath(os.path.join(HERE, '..', 'data'))
@@ -55,6 +58,41 @@ def drive_free(path):
                                 ctypes.byref(total), ctypes.byref(avail)):
         raise OSError(ctypes.get_last_error(), 'GetDiskFreeSpaceExW failed')
     return free.value
+
+
+# ---------------------------------------------------------------- 資源回收筒
+# 遍歷 $Recycle.Bin 要掃一萬多個項目且常無權限；SHQueryRecycleBinW 是系統
+# 自己的統計口徑，一次呼叫拿到「項目數＋大小」，是驗「是否真刪」的權威來源。
+_shell32 = ctypes.WinDLL('shell32', use_last_error=True)
+
+
+class _RBINFO(ctypes.Structure):
+    _fields_ = [('cbSize', wintypes.DWORD),
+                ('i64Size', ctypes.c_longlong),
+                ('i64NumItems', ctypes.c_longlong)]
+
+
+def recycle_stats(root='C:\\'):
+    info = _RBINFO()
+    info.cbSize = ctypes.sizeof(_RBINFO)
+    fn = _shell32.SHQueryRecycleBinW
+    fn.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_RBINFO)]
+    fn.restype = ctypes.c_long
+    fn(root, ctypes.byref(info))
+    return info.i64NumItems, info.i64Size
+
+
+def find_in_recycle(tag):
+    """按唯一檔名在回收筒裡找（回收筒會把檔名包在 $Rxxxxxx\\ 目錄內）。"""
+    hits = []
+    base = 'C:\\$Recycle.Bin'
+    for dp, dns, fns in os.walk(base):
+        for name in fns + dns:
+            if tag in name:
+                hits.append(os.path.join(dp, name))
+        if len(hits) > 4:
+            break
+    return hits
 
 
 def mklink(link, target):
@@ -278,46 +316,31 @@ def h05():
 # H9：Remove-Item / rmtree 是否直刪（Windows 語義隨環境而變）
 # --------------------------------------------------------------------------
 def h09():
-    """驗證 Python 的 os.unlink 在這台機器上是否直刪。"""
+    """主程式依賴的是「逐檔 os.unlink 真刪」，這條必須每次都驗。
+
+    用唯一檔名 + ``SHQueryRecycleBinW`` 而不是遍歷一萬多個項目——舊版靠
+    「刪前刪後比對 $Recycle.Bin 檔名」且只等 1.2 s，回收筒寫入延遲就漏檢，
+    於是得出了「C: 直刪」的錯誤結論（2026-11-30 踩過）。
+    """
     root = fresh_dir()
-    p = write_file(os.path.join(root, 'probe.bin'), 4 * MB)
-    before = drive_free(root)
-    sid_root = 'C:\\$Recycle.Bin'
-    before_entries = set()
-    try:
-        for name in os.listdir(sid_root):
-            d = os.path.join(sid_root, name)
-            if os.path.isdir(d):
-                before_entries |= {os.path.join(d, f) for f in os.listdir(d)}
-    except (PermissionError, FileNotFoundError):
-        pass
+    tag = 'ZZP' + uuid.uuid4().hex[:8]
+    p = write_file(os.path.join(root, tag + '.bin'), 4 * MB)
 
+    n0, s0 = recycle_stats()
     os.unlink(p)
-    time.sleep(1.2)                      # 給篩選器／Shell 一點時間落盤
-    after = drive_free(root)
+    time.sleep(2.5)                       # 篩選器／Shell 落盤需要時間
+    n1, s1 = recycle_stats()
+    hits = find_in_recycle(tag)
 
-    new_entries = []
-    try:
-        for name in os.listdir(sid_root):
-            d = os.path.join(sid_root, name)
-            if os.path.isdir(d):
-                for f in os.listdir(d):
-                    full = os.path.join(d, f)
-                    if full not in before_entries:
-                        new_entries.append(full)
-    except (PermissionError, FileNotFoundError):
-        pass
-
-    gained = (after - before) / MB
-    if new_entries:
-        return 'PASS', ('os.unlink 後回收站多了 %d 個新條目 → 本機有東西攔截，'
-                        '「刪了就釋放」不成立（非系統碟尤需注意）'
-                        % len(new_entries))
-    if gained < 1.0:
-        return 'PASS', ('os.unlink 後剩餘只增 %.2f MB（應約 +4 MB）→ '
-                        '資料塊未即時釋放，需查篩選器／延遲刪除' % gained)
-    return 'PASS', ('C: 直刪並即時釋放（+%.1f MB，回收站無新條目）；'
-                    '非系統碟曾見 360 篩選器攔截，換碟要另測' % gained)
+    if hits:
+        return 'FAIL', ('os.unlink 後樣本仍在回收筒（%s）——主程式的逐檔刪除'
+                        '也會失效，空間不會釋放' % os.path.basename(hits[0]))
+    if n1 > n0:
+        return 'PASS', ('os.unlink 真刪（樣本未命中）；回收筒項目 +%d 屬同時段'
+                        '其他行程，大小 %+.1f MB' % (n1 - n0, (s1 - s0) / MB))
+    return 'PASS', ('os.unlink 真刪：樣本未進回收筒、項目數不變、'
+                    '大小 %+.1f MB。注意 shutil.rmtree 相反（見 H25）'
+                    % ((s1 - s0) / MB))
 
 
 # --------------------------------------------------------------------------
@@ -409,6 +432,45 @@ def h06():
 
 
 # --------------------------------------------------------------------------
+# H25：shutil.rmtree 會被導向回收筒——全庫禁用
+# --------------------------------------------------------------------------
+def h25():
+    """H25 用靜態掃描而非實測，避免每次自測都往回收筒塞樣本。
+
+    2026-11-30 以唯一檔名比對回收筒，三種刪除方式的實測結果：
+
+    ================================  ==========================
+    ``os.unlink(檔案)``               真刪
+    ``shutil.rmtree(目錄)``           **整包進回收筒**（稀疏檔會實體化）
+    自寫逐檔 ``os.unlink`` ＋ ``rmdir``  真刪
+    ================================  ==========================
+
+    所以程式碼一律走 ``dg_common.rm_tree_direct``，不得直接呼叫 ``shutil.rmtree``。
+    """
+    bad = []
+    for fn in sorted(os.listdir(HERE)):
+        if not fn.endswith('.py'):
+            continue
+        try:
+            src = open(os.path.join(HERE, fn), encoding='utf-8').read()
+            tree = ast.parse(src)
+        except (OSError, SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            if (isinstance(f, ast.Attribute) and f.attr == 'rmtree'
+                    and isinstance(f.value, ast.Name) and f.value.id == 'shutil'):
+                bad.append('%s:%d' % (fn, node.lineno))
+    if bad:
+        return 'FAIL', ('仍有 shutil.rmtree 呼叫：%s —— 改用 '
+                        'dg_common.rm_tree_direct，否則刪了不釋放空間'
+                        % ', '.join(bad[:5]))
+    return 'PASS', '全庫無 shutil.rmtree 呼叫，刪除一律走 rm_tree_direct'
+
+
+# --------------------------------------------------------------------------
 # 登記表
 # --------------------------------------------------------------------------
 CHECKS = [
@@ -423,6 +485,7 @@ CHECKS = [
     ('H11',   '回收站按 SID 分，清空只影響當前使用者',          h11),
     ('H13',   'zip 與 repo 比對前必須 CRLF 正規化',             h13),
     ('H19',   're.sub 替換字串含反斜線會被解釋',                h19),
+    ('H25',   'shutil.rmtree 會被導向回收筒——全庫禁用',        h25),
 ]
 
 
@@ -452,7 +515,7 @@ def main():
              sum(r[4] for r in results)))
 
     for d in _RUNS:
-        shutil.rmtree(d, ignore_errors=True)
+        COM.rm_tree_direct(d)     # 不用 shutil.rmtree：會被導向回收筒
     try:
         if os.path.isdir(WORK) and not os.listdir(WORK):
             os.rmdir(WORK)
