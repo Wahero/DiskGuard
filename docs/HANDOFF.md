@@ -2,18 +2,17 @@
 
 > 更新日期：2026-11-30
 >
-> 当前正式版本：v1.3.0
+> 当前正式版本：v1.4.0
 >
 > 开发分支：`main`
 >
-> 下一版本：v1.4.0（开发中，尚未发布）
+> 下一版本：待规划
 
 ## 1. 当前状态
 
 - GitHub 仓库：<https://github.com/Wahero/DiskGuard>
-- v1.3.0 已发布，tag 与 Release 均为 `v1.3.0`。
-- v1.4.0 的开发改动已经提交并推送到 `main`。
-- `cdisk-guard/VERSION` 仍为 `1.3.0`；没有创建 v1.4.0 tag 或 Release。
+- v1.4.0 已发布，tag 与 Release 均为 `v1.4.0`。
+- `cdisk-guard/VERSION` 为 `1.4.0`。
 - 本次提交只包含项目文件；根目录 3 个未跟踪 PNG 未纳入提交。
 
 ## 2. v1.4.0 已实现
@@ -113,13 +112,12 @@ python -c "import pathlib; [compile(p.read_text(encoding='utf-8'), str(p), 'exec
 
 ## 7. 下一步
 
-1. 用户检查 v1.4.0 开发版。
-2. 确认发布后更新 `cdisk-guard/VERSION` 为 `1.4.0`。
-3. 将 `CHANGELOG.md` 的“未发布”改为正式发布日期。
-4. 再跑一次完整回归。
-5. 提交发布文档，创建 annotated tag `v1.4.0` 并推送。
-6. 使用 `git archive` 生成不含 `cdisk-guard/data/` 的干净 ZIP，计算 SHA256。
-7. 使用 `gh release create` 发布并验证 Release 为 Latest。
+v1.4.0 已发布，本条待办已清空。后续候选（按优先级）：
+
+1. 受限清理规则自定义（白名单／黑名单规则可配置）
+2. 关键目录监控（对指定目录单独告警，不必等整盘低于阈值）
+3. 极简资源模式（常驻内存目标 ≤20 MB，当前私有约 32 MB）
+4. 真机多碟验收（目前所有多碟场景均靠 VHD 验证，实机仅一颗 C:）
 
 **已处理（2026-11-30 20:14）**
 
