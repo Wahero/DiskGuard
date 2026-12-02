@@ -361,6 +361,19 @@ const AVAILABLE = META.available || DRIVES;
 const TOKEN = '__TOKEN__';
 const NOW = '__NOW__';
 
+/* 分析頁開著時，每分鐘跟本機後端報一次到。
+   後端 10 分鐘沒有任何請求就會自動關閉；挑 A 檔可能要幾分鐘，
+   不能因為人還在認真看清單就把服務關掉。分頁切到背景就停止，
+   讓原本的閒置關閉邏輯照常生效。 */
+if(API){
+  const ping = ()=>{ try{ fetch('/api/ping',{cache:'no-store'}).catch(()=>{}); }catch(e){} };
+  ping();
+  setInterval(()=>{ if(document.visibilityState==='visible') ping(); }, 60000);
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState==='visible') ping();
+  });
+}
+
 const TIER_LABEL = {'A':'A 檔','B':'B 檔','C':'C 檔'};
 const TIER_HINT = {'A':'臨時檔／快取／安裝包殘留，可放心刪',
                    'B':'軟體資料或自建目錄，需你判斷',
@@ -863,7 +876,10 @@ document.getElementById('btn-delete').onclick = async ()=>{
     }
     renderDeletePreview(p, sel);
   }catch(e){
-    showModal('風險預覽失敗', '<div class="dangerbox">'+esc(e.message||e)+'</div>',
+    showModal('風險預覽失敗',
+      '<div class="dangerbox">連不到本機服務（'+esc(e.message||e)+'）。'
+      + '可能是分析頁開著太久、後端已自動關閉。<br>'
+      + '請右鍵桌寵 →「開啟分析網頁（本機服務）」重新開啟（不用重新分析），再試一次。</div>',
       '<button id="m-cancel" class="ghost">關閉</button>', true)
       .querySelector('#m-cancel').onclick = closeModal;
   }

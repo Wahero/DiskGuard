@@ -1,8 +1,8 @@
 # DiskGuard 开发交接
 
-> 更新日期：2026-11-30
+> 更新日期：2026-12-02
 >
-> 当前正式版本：v1.4.0
+> 当前正式版本：v1.4.1
 >
 > 开发分支：`main`
 >
@@ -11,9 +11,15 @@
 ## 1. 当前状态
 
 - GitHub 仓库：<https://github.com/Wahero/DiskGuard>
-- v1.4.0 已发布，tag 与 Release 均为 `v1.4.0`。
-- `cdisk-guard/VERSION` 为 `1.4.0`。
+- v1.4.1 已发布，tag 与 Release 均为 `v1.4.1`（两个「没反应」缺陷修正）。
+- `cdisk-guard/VERSION` 为 `1.4.1`。
 - 本次提交只包含项目文件；根目录 3 个未跟踪 PNG 未纳入提交。
+
+## 0. v1.4.1 缺陷修正（2026-12-02）
+
+- **分析页开着按删除报 `Failed to fetch`**：后端满 600 秒闲置关埠，用户挑 A 档期间服务已关。新增 `GET /api/ping` ＋页面可见时每 60 秒报到（背景分页不 ping，保留闲置关闭）；错误提示改为明确指引重开分析网页、不用重扫。
+- **点「结束程式」没反应**：`MessageBoxW` 未带 `MB_TOPMOST`，确认框被 WorkBuddy／Edge 压在 z-order 后段；连点三次叠三个看不见的框。补 `MB_TOPMOST | MB_SETFOREGROUND` ＋防重入，弹出／取消／确认三种结果都记事件（`menu_exit_confirm`／`menu_exit_cancel`／`menu_exit`）。
+- 新增环境假设 H30／H31；CLI 自测 19→20；发版前回归 148 项全过。
 
 ## 2. v1.4.0 已实现
 
@@ -78,7 +84,7 @@ python -c "import pathlib; [compile(p.read_text(encoding='utf-8'), str(p), 'exec
 
 当前结果：
 
-- CLI 自测：18／18
+- CLI 自测：20／20（新增 `/api/ping` 存活信号断言）
 - 删除安全与集成回归：14／14
 - 趋势模块：20／20
 - 开发者缓存识别：11／11

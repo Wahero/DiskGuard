@@ -148,6 +148,8 @@
 | **H26** | `SHQueryRecycleBinW` 的 `i64Size` 是物理佔用 | **永遠**——它讀 `$I` 記的 `st_size`，稀疏檔照報 512 MB | 用它推「能釋放多少」會嚴重高估 | 同上 H2／H6：要物理值必須逐檔 `AllocationSize` |
 | **H27** | `vssadmin list shadowstorage` 的 Used／Allocated 是快照**實際佔用的叢集** | **永遠**——它是 VSS 內部記帳值（差異塊的邏輯大小＋容器容量），不等於簇。**2026-11-30 實測**：刪掉報 4.60 GB 的快照，`fsutil volume diskfree` 的 free **零變化**（17.66→17.65 GB，少的 0.01 是同時新建還原點的開銷） | 拿它當「被扣住多少 GB」去解釋磁碟缺口，會憑空發明一個不存在的缺口（本次虛構了 4.4 GB） | 同上 H27：**刪快照前後各跑一次 `fsutil volume diskfree C:`**，看 free 差；不要看 vssadmin 的 used 變化 |
 | **H28** | 「清掉 A、磁碟只多 B」⇒ 差額被某機制扣住 | 兩個數**口徑不同**時必然出現假差額。本次 A 是 `SHQueryRecycleBinW` 的邏輯大小（見 H26），B 是 `fsutil` 的簇增量；5.68 GB 邏輯 ≈ 1.02 GB 簇，本來就**沒有缺口** | 誤判 VSS 為真兇，多花一輪調查，並把錯結論寫進文件 | 人工：相減前逐一標口徑（邏輯／簇／記帳），**不同口徑不得相減**；先用口徑解釋完差額，再假設外部扣留機制 |
+| **H30** | `MessageBoxW` 彈出就能看見 | **有全螢幕／其他 topmost 視窗時不一定**：只給 `MB_YESNO` 的對話框非 topmost，會被 WorkBuddy／Edge 壓在 z-order 後段。2026-12-02 實測：連點「結束程式」三次，三個確認框都存在、visible/enabled，但全被壓住 → Boss 只看到「沒反應」 | 點了沒反應、重複點叠多層框；事件簿只記 `menu_open`，看不出框其實開了 | 人手：`EnumWindows` 找 `#32770 / DiskGuard` 對話框並看 z-order；修法 `MB_TOPMOST | MB_SETFOREGROUND` ＋ 防重入 flag |
+| **H31** | `WM_EXIT`（`WM_APP+7`）送給桌寵顯示窗就會結束 | **永不生效**：顯示窗是 `Layered`，`wndproc` 的 `WM_EXIT` 分支不認它；要送**主訊息窗**（標題 `DiskGuard`、136×38、WS_EX_NOACTIVATE 那顆） | 遙控結束「成功了」但進程還活著，誤判為結束功能壞掉 | 人手：`EnumWindows` 按 PID 列出所有視窗，對有標題的 `DiskGuardPetClass` 送 `WM_CLOSE`；事件簿應出現 `exit` |
 
 **維護約定**
 

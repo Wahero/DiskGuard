@@ -2603,6 +2603,10 @@ class GuardServer:
                                 'progress': read_progress(outer.cfg),
                                 'last_delete': read_last_delete(outer.cfg),
                                 'token': outer.token})
+                elif path == '/api/ping':
+                    # 分析頁可見時定期打電話，防止 10 分鐘閒置自動關服務。
+                    # 只回時間，不碰磁碟、不碰掃描結果。
+                    self._json({'ok': True, 't': time.time()})
                 elif path == '/api/progress':
                     # 單次讀取 progress；磁碟查詢在本請求內共用。
                     cache = {}
@@ -3368,6 +3372,10 @@ def cmd_selftest(cfg, with_ui=False):
             body = r.read().decode('utf-8')
         ok.append(('server GET /', 'const DATA' in body and '__DATA__' not in body,
                    'port=%d' % srv.port))
+        with urllib.request.urlopen(srv.url + 'api/ping', timeout=5) as r:
+            ping = json.loads(r.read().decode('utf-8'))
+        ok.append(('server /api/ping',
+                   ping.get('ok') is True and isinstance(ping.get('t'), (int, float)), ''))
         with urllib.request.urlopen(srv.url + 'api/state', timeout=5) as r:
             st = json.loads(r.read().decode('utf-8'))
         ok.append(('server /api/state', 'drives' in st and 'token' in st and

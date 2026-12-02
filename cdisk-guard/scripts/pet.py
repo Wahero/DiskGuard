@@ -2171,12 +2171,33 @@ class PetApp:
             self.request_page('history')
             event(self.cfg, 'menu_history')
         elif cid == 1008:
-            r = user32.MessageBoxW(self.hwnd, '確定結束 DiskGuard 桌寵？（守護亦會停止）',
-                                   'DiskGuard', 0x0004 | 0x0020)  # MB_YESNO|MB_ICONQUESTION
-            if r == 6:  # IDYES
-                self.sfx('exit')
-                user32.PostMessageW(self.hwnd, WM_EXIT, 0, 0)
-                event(self.cfg, 'menu_exit')
+            # 確認框必須「置頂＋搶前台」。2026-12-02 實測：只給 MB_YESNO 時，
+            # 三個確認框全被 WorkBuddy／Edge 壓在 z-order 後段，Boss 連點三次
+            # 「結束程式」完全看不到任何東西＝「沒反應」；事後 EnumWindows 才
+            # 抓到三個藏起來的 #32770。補 MB_TOPMOST|MB_SETFOREGROUND 並加
+            # 防重入，避免職窗時叠多層框。
+            if getattr(self, '_exit_confirming', False):
+                C.log(self.cfg, 'pet menu: exit confirm already open, ignored')
+                return
+            self._exit_confirming = True
+            try:
+                C.log(self.cfg, 'pet menu: exit confirm shown')
+                event(self.cfg, 'menu_exit_confirm')
+                r = user32.MessageBoxW(
+                    self.hwnd, '確定結束 DiskGuard 桌寵？（守護亦會停止）',
+                    'DiskGuard',
+                    0x0004 | 0x0020 | 0x00040000 | 0x00010000)
+                # MB_YESNO|MB_ICONQUESTION|MB_TOPMOST|MB_SETFOREGROUND
+                if r == 6:  # IDYES
+                    self.sfx('exit')
+                    user32.PostMessageW(self.hwnd, WM_EXIT, 0, 0)
+                    event(self.cfg, 'menu_exit')
+                    C.log(self.cfg, 'pet menu: exit confirmed')
+                else:
+                    C.log(self.cfg, 'pet menu: exit cancelled')
+                    event(self.cfg, 'menu_exit_cancel')
+            finally:
+                self._exit_confirming = False
 
     # ---------- Phase 2 請求（UI → worker，只用 Event，不阻塞訊息迴圈） ----------
     def _open_offline_report(self):
